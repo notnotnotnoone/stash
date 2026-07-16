@@ -1,0 +1,6 @@
+stash.db
+photos/
+inbox/
+__pycache__/
+*.pyc
+.env
