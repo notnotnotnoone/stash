@@ -52,8 +52,9 @@ def test_save_box_and_get_box(db_path: Path) -> None:
     db_module.init_db()
 
     items_input = [
-        {"name": "Hammer", "category": "tools", "quantity": 2},
-        {"name": "Nails", "category": "hardware", "quantity": 100, "notes": "assorted"},
+        {"name": "Hammer", "tags": [{"tag": "tools", "confidence": 0.9}], "quantity": 2},
+        {"name": "Nails", "attributes": [{"key": "material", "value": "steel", "confidence": 0.9}],
+         "quantity": 100, "notes": "assorted"},
     ]
 
     with patch("stash.db.embed", return_value=FAKE_VECTOR):
@@ -131,3 +132,242 @@ def test_item_count_matches_saved(db_path: Path) -> None:
     conn.close()
 
     assert count == 5  # 3 + 2
+
+
+# ---------------------------------------------------------------------------
+# embed_text — pure function, no DB involved
+# ---------------------------------------------------------------------------
+
+def test_embed_text_gates_by_confidence() -> None:
+    """Attributes at/above the gate are included; below are excluded."""
+    import stash.db as db_module
+
+    result = db_module.embed_text("shirt", [
+        {"key": "color", "value": "green", "confidence": 0.99},
+        {"key": "logo", "value": "text reading 'Shell'", "confidence": 0.60},
+        {"key": "damage", "value": "spill mark on shoulder", "confidence": 0.80},
+    ])
+
+    assert result == "shirt, green, spill mark on shoulder"
+
+
+def test_embed_text_no_attributes_returns_just_name() -> None:
+    """With no attributes, embed_text returns just the name."""
+    import stash.db as db_module
+
+    assert db_module.embed_text("power bank", []) == "power bank"
+
+
+def test_embed_text_never_emits_attribute_keys() -> None:
+    """Only attribute values are embedded, never the keys."""
+    import stash.db as db_module
+
+    result = db_module.embed_text("shirt", [
+        {"key": "color", "value": "green", "confidence": 0.99},
+    ])
+
+    assert "color" not in result
+    assert "green" in result
+
+
+def test_embed_text_preserves_input_order() -> None:
+    """Attributes above the gate appear in the order they were given."""
+    import stash.db as db_module
+
+    result = db_module.embed_text("widget", [
+        {"key": "a", "value": "alpha", "confidence": 0.9},
+        {"key": "b", "value": "beta", "confidence": 0.85},
+    ])
+
+    assert result == "widget, alpha, beta"
+
+
+# ---------------------------------------------------------------------------
+# validate_item — pure function, no DB involved
+# ---------------------------------------------------------------------------
+
+def test_validate_item_rejects_confidence_exactly_one_on_tag() -> None:
+    import stash.db as db_module
+
+    item = {
+        "name": "shirt",
+        "tags": [{"tag": "clothing", "confidence": 1.0}],
+        "attributes": [],
+    }
+    with pytest.raises(ValueError):
+        db_module.validate_item(item)
+
+
+def test_validate_item_rejects_confidence_exactly_one_on_attribute() -> None:
+    import stash.db as db_module
+
+    item = {
+        "name": "shirt",
+        "tags": [],
+        "attributes": [{"key": "color", "value": "green", "confidence": 1.0}],
+    }
+    with pytest.raises(ValueError):
+        db_module.validate_item(item)
+
+
+def test_validate_item_rejects_confidence_above_one() -> None:
+    import stash.db as db_module
+
+    item = {"name": "shirt", "tags": [{"tag": "clothing", "confidence": 1.1}], "attributes": []}
+    with pytest.raises(ValueError):
+        db_module.validate_item(item)
+
+
+def test_validate_item_rejects_confidence_at_or_below_zero() -> None:
+    import stash.db as db_module
+
+    item = {"name": "shirt", "tags": [{"tag": "clothing", "confidence": 0.0}], "attributes": []}
+    with pytest.raises(ValueError):
+        db_module.validate_item(item)
+
+
+def test_validate_item_rejects_malformed_attribute_missing_value() -> None:
+    """An attribute missing 'value' should raise."""
+    import stash.db as db_module
+
+    item = {
+        "name": "shirt",
+        "tags": [],
+        "attributes": [{"key": "color", "confidence": 0.9}],
+    }
+    with pytest.raises(ValueError):
+        db_module.validate_item(item)
+
+
+def test_validate_item_rejects_tag_missing_confidence() -> None:
+    import stash.db as db_module
+
+    item = {"name": "shirt", "tags": [{"tag": "clothing"}], "attributes": []}
+    with pytest.raises(ValueError):
+        db_module.validate_item(item)
+
+
+def test_validate_item_rejects_empty_name() -> None:
+    import stash.db as db_module
+
+    item = {"name": "   ", "tags": [], "attributes": []}
+    with pytest.raises(ValueError):
+        db_module.validate_item(item)
+
+
+def test_validate_item_accepts_well_formed_item() -> None:
+    """A well-formed item with sub-1.0 confidences should not raise."""
+    import stash.db as db_module
+
+    item = {
+        "name": "shirt",
+        "tags": [{"tag": "clothing", "confidence": 0.98}],
+        "attributes": [{"key": "color", "value": "green", "confidence": 0.99}],
+    }
+    db_module.validate_item(item)  # should not raise
+
+
+def test_validate_item_accepts_missing_tags_and_attributes() -> None:
+    """tags/attributes are optional on the input dict — default to empty."""
+    import stash.db as db_module
+
+    db_module.validate_item({"name": "widget"})  # should not raise
+
+
+# ---------------------------------------------------------------------------
+# save_box / get_box with tags + attributes
+# ---------------------------------------------------------------------------
+
+def test_save_box_round_trips_tags_and_attributes_as_lists(db_path: Path) -> None:
+    """tags/attributes come back from get_box as Python lists, not JSON strings."""
+    import stash.db as db_module
+
+    db_module.init_db()
+
+    items_input = [
+        {
+            "name": "shirt",
+            "tags": [{"tag": "clothing", "confidence": 0.98}, {"tag": "damaged", "confidence": 0.80}],
+            "attributes": [
+                {"key": "color", "value": "green", "confidence": 0.99},
+                {"key": "logo", "value": "text reading 'Shell'", "confidence": 0.60},
+            ],
+        },
+    ]
+
+    with patch("stash.db.embed", return_value=FAKE_VECTOR):
+        db_module.save_box("ATTIC-03", "attic, east wall", items_input)
+
+    box = db_module.get_box("ATTIC-03")
+    item = box["items"][0]
+
+    assert isinstance(item["tags"], list)
+    assert isinstance(item["attributes"], list)
+    assert item["tags"] == [
+        {"tag": "clothing", "confidence": 0.98},
+        {"tag": "damaged", "confidence": 0.80},
+    ]
+    assert item["attributes"][0]["key"] == "color"
+
+
+def test_save_box_no_tags_or_attributes_round_trips_empty_lists(db_path: Path) -> None:
+    """Items saved without tags/attributes come back as [] not None."""
+    import stash.db as db_module
+
+    db_module.init_db()
+
+    with patch("stash.db.embed", return_value=FAKE_VECTOR):
+        db_module.save_box("SHED-03", "shed", [{"name": "mystery box"}])
+
+    box = db_module.get_box("SHED-03")
+    item = box["items"][0]
+
+    assert item["tags"] == []
+    assert item["attributes"] == []
+
+
+def test_save_box_validates_before_deleting_preserves_existing_box(db_path: Path) -> None:
+    """A batch with one bad item must not destroy the existing box's data."""
+    import stash.db as db_module
+
+    db_module.init_db()
+
+    good_items = [
+        {"name": "hammer", "tags": [{"tag": "tools", "confidence": 0.9}], "attributes": []},
+    ]
+    with patch("stash.db.embed", return_value=FAKE_VECTOR):
+        db_module.save_box("SHED-04", "shed", good_items)
+
+    bad_items = [
+        {"name": "wrench", "tags": [], "attributes": []},
+        {"name": "bad item", "tags": [{"tag": "tools", "confidence": 1.0}], "attributes": []},
+    ]
+    with patch("stash.db.embed", return_value=FAKE_VECTOR):
+        with pytest.raises(ValueError):
+            db_module.save_box("SHED-04", "shed", bad_items)
+
+    box = db_module.get_box("SHED-04")
+    assert len(box["items"]) == 1
+    assert box["items"][0]["name"] == "hammer"
+
+
+def test_init_db_raises_on_stale_schema(db_path: Path) -> None:
+    """init_db must fail loudly if the old v1 'category' column is present."""
+    import stash.db as db_module
+
+    # Simulate a stale v1 DB by creating the old-shape table directly.
+    conn = db_module.connect()
+    conn.executescript("""
+        CREATE TABLE items (
+          id       INTEGER PRIMARY KEY,
+          name     TEXT NOT NULL,
+          box_id   TEXT NOT NULL,
+          location TEXT NOT NULL,
+          category TEXT
+        );
+    """)
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(RuntimeError):
+        db_module.init_db()

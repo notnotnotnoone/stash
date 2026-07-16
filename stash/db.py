@@ -1,6 +1,8 @@
 """Stash data layer: SQLite + sqlite-vec + OpenAI embeddings."""
 
+import json
 import sqlite3
+import struct
 from pathlib import Path
 
 import sqlite_vec
@@ -9,6 +11,11 @@ import openai
 from stash.config import get as cfg
 
 DB_PATH = Path(__file__).parent.parent / "stash.db"
+
+# Attribute values at or above this confidence are included in the embedding
+# text. Below it, the attribute is recorded and shown but kept out of the
+# vector — low-confidence attributes measurably hijack vector position.
+CONFIDENCE_GATE = 0.8
 
 
 def connect() -> sqlite3.Connection:
@@ -33,7 +40,8 @@ def init_db() -> None:
               location       TEXT NOT NULL,
               location_photo TEXT,
               contents_photo TEXT,
-              category       TEXT,
+              tags           TEXT,
+              attributes     TEXT,
               quantity       INTEGER DEFAULT 1,
               confidence     TEXT DEFAULT 'confirmed',
               notes          TEXT,
@@ -43,9 +51,66 @@ def init_db() -> None:
             CREATE VIRTUAL TABLE IF NOT EXISTS item_embeddings
               USING vec0(embedding FLOAT[1536]);
         """)
+
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(items)")}
+        if "category" in cols:
+            raise RuntimeError(
+                "stash.db uses the old v1 schema (has 'category'). This is demo data — "
+                "delete stash.db and re-run demo_seed.py."
+            )
+
         conn.commit()
     finally:
         conn.close()
+
+
+def embed_text(name: str, attributes: list[dict]) -> str:
+    """Compose the text that gets vectorized for an item.
+
+    The name, followed by the `value` of every attribute whose confidence
+    is >= CONFIDENCE_GATE, joined with ", ", in the order the attributes
+    were given. Tags and attribute keys are never included — embedding our
+    own labels would contaminate the vector geometry.
+    """
+    parts = [name]
+    for attr in attributes:
+        if attr["confidence"] >= CONFIDENCE_GATE:
+            parts.append(attr["value"])
+    return ", ".join(parts)
+
+
+def _validate_confidence(confidence, context: str) -> None:
+    if confidence >= 1.0:
+        raise ValueError(
+            f"{context}: confidence must be less than 1.0, got {confidence!r} "
+            "(nothing is ever certain)"
+        )
+    if confidence <= 0.0:
+        raise ValueError(f"{context}: confidence must be greater than 0.0, got {confidence!r}")
+
+
+def validate_item(item: dict) -> None:
+    """Validate an item dict before it is written or embedded.
+
+    Raises ValueError on:
+      - any tag/attribute confidence that is exactly 1.0, > 1.0, or <= 0.0
+      - an attribute missing 'key', 'value', or 'confidence'
+      - a tag missing 'tag' or 'confidence'
+      - an empty or whitespace-only name
+    """
+    name = item.get("name", "")
+    if not name or not name.strip():
+        raise ValueError(f"item name is empty or whitespace-only: {item!r}")
+
+    for tag in item.get("tags", []):
+        if "tag" not in tag or "confidence" not in tag:
+            raise ValueError(f"tag missing 'tag' or 'confidence': {tag!r}")
+        _validate_confidence(tag["confidence"], f"tag {tag['tag']!r}")
+
+    for attr in item.get("attributes", []):
+        if "key" not in attr or "value" not in attr or "confidence" not in attr:
+            raise ValueError(f"attribute missing 'key', 'value', or 'confidence': {attr!r}")
+        _validate_confidence(attr["confidence"], f"attribute {attr['key']!r}")
 
 
 def embed(text: str) -> list[float]:
@@ -72,6 +137,11 @@ def save_box(
 
     Returns {"saved": N, "box_id": box_id} where N is item count.
     """
+    # Validate every item before touching the DB, so a bad batch doesn't
+    # destroy the existing box.
+    for item in items:
+        validate_item(item)
+
     conn = connect()
     try:
         # Delete existing rows for this box_id
@@ -94,24 +164,24 @@ def save_box(
 
         for item in items:
             name = item["name"]
-            category = item.get("category")
+            tags = item.get("tags", [])
+            attributes = item.get("attributes", [])
             quantity = item.get("quantity", 1)
             confidence = item.get("confidence", "confirmed")
             notes = item.get("notes")
 
-            vector = embed(name)
+            vector = embed(embed_text(name, attributes))
 
             cursor = conn.execute(
                 """INSERT INTO items
                    (name, box_id, location, location_photo, contents_photo,
-                    category, quantity, confidence, notes)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    tags, attributes, quantity, confidence, notes)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (name, box_id, location, loc_photo, con_photo,
-                 category, quantity, confidence, notes),
+                 json.dumps(tags), json.dumps(attributes), quantity, confidence, notes),
             )
             row_id = cursor.lastrowid
 
-            import struct
             blob = struct.pack(f"{len(vector)}f", *vector)
             conn.execute(
                 "INSERT INTO item_embeddings(rowid, embedding) VALUES (?, ?)",
@@ -138,7 +208,7 @@ def get_box(box_id: str) -> dict:
     try:
         rows = conn.execute(
             """SELECT name, location, location_photo, contents_photo,
-                      category, quantity, confidence, notes
+                      tags, attributes, quantity, confidence, notes
                FROM items
                WHERE box_id = ?
                ORDER BY id""",
@@ -154,7 +224,8 @@ def get_box(box_id: str) -> dict:
     items = [
         {
             "name": row["name"],
-            "category": row["category"],
+            "tags": json.loads(row["tags"]) if row["tags"] else [],
+            "attributes": json.loads(row["attributes"]) if row["attributes"] else [],
             "quantity": row["quantity"],
             "confidence": row["confidence"],
             "notes": row["notes"],

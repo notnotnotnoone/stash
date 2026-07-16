@@ -28,7 +28,16 @@ def save_box(
     Args:
         box_id: Unique identifier for the box (e.g. SHED-01).
         location: Human-readable location description.
-        items: List of item dicts with keys: name, category, quantity, confidence, notes.
+        items: List of item dicts with keys:
+            name (str),
+            tags (list of {"tag": str, "confidence": float}) — an item can carry
+                multiple tags, each with its own confidence,
+            attributes (list of {"key": str, "value": str, "confidence": float}) —
+                dynamic keys, whatever the photo shows (color, damage, logo, ...),
+            quantity (int, default 1),
+            confidence (str, default "confirmed"),
+            notes (optional str).
+            Confidence values must be > 0.0 and < 1.0 — never exactly 1.0.
         location_photo: Filename of the location photo in inbox/{box_id}/, optional.
         contents_photo: Filename of the contents photo in inbox/{box_id}/, optional.
     """
