@@ -4,3 +4,6 @@ mcp
 fastapi
 uvicorn
 pyyaml
+numpy
+scikit-learn
+umap-learn

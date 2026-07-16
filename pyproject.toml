@@ -10,6 +10,9 @@ dependencies = [
     "uvicorn",
     "pyyaml",
     "flexrouter",
+    "numpy",
+    "scikit-learn",
+    "umap-learn",
 ]
 
 [tool.uv.sources]
