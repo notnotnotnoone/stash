@@ -6,6 +6,8 @@ from pathlib import Path
 import sqlite_vec
 import openai
 
+from stash.config import get as cfg
+
 DB_PATH = Path(__file__).parent.parent / "stash.db"
 
 
@@ -48,7 +50,7 @@ def init_db() -> None:
 
 def embed(text: str) -> list[float]:
     """Return a 1536-dim embedding via OpenAI text-embedding-3-small."""
-    client = openai.OpenAI()
+    client = openai.OpenAI(api_key=cfg("openai_api_key"))
     response = client.embeddings.create(
         model="text-embedding-3-small",
         input=text,

@@ -1,0 +1,16 @@
+[project]
+name = "stash"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "openai>=1.0.0",
+    "sqlite-vec",
+    "mcp",
+    "fastapi",
+    "uvicorn",
+    "pyyaml",
+    "flexrouter",
+]
+
+[tool.uv.sources]
+flexrouter = { path = "C:/projects/router", editable = true }

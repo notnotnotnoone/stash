@@ -3,3 +3,4 @@ sqlite-vec
 mcp
 fastapi
 uvicorn
+pyyaml

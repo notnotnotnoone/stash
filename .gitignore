@@ -1,4 +1,6 @@
 stash.db
+config.yaml
+.flexrouter/
 photos/*.jpg
 photos/*.jpeg
 photos/*.png

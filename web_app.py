@@ -1,6 +1,5 @@
 """Stash query web app — FastAPI server with semantic search and FlexRouter reasoning."""
 
-import os
 import struct
 from pathlib import Path
 
@@ -11,6 +10,7 @@ from pydantic import BaseModel
 
 import stash.db
 from stash.db import connect
+from stash.config import get as cfg
 from flexrouter import FlexRouter
 
 app = FastAPI(title="Stash")
@@ -28,9 +28,7 @@ async def startup():
 app.mount("/static", StaticFiles(directory="static"), name="static")
 app.mount("/photos", StaticFiles(directory="photos"), name="photos")
 
-# FlexRouter instance — config path from env var, falls back to default
-FLEXROUTER_CONFIG = os.getenv("FLEXROUTER_CONFIG", "C:/projects/router/flexrouter.yaml")
-router = FlexRouter(FLEXROUTER_CONFIG)
+router = FlexRouter(cfg("flexrouter_config"))
 
 SYSTEM_PROMPT = (
     "You are an inventory assistant. The user is asking about items stored in labeled boxes.\n"
@@ -148,4 +146,4 @@ def search(body: SearchRequest) -> JSONResponse:
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="127.0.0.1", port=47821)
