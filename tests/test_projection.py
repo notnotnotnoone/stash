@@ -101,14 +101,91 @@ def test_project_items_is_deterministic():
     np.testing.assert_array_equal(positions_1, positions_2)
 
 
-def test_project_query_does_not_move_item_positions():
-    """The test that proves .transform() is used, not a refit."""
+def test_project_query_uses_fitted_transform_not_a_refit():
+    """Proves project_query never refits: the cached PCA model's learned
+    parameters (components_, mean_) must be bit-identical before and after
+    a project_query() call. Snapshotting positions doesn't prove this —
+    project_query never writes positions anywhere, so that assertion would
+    hold even if project_query refit the model each call; the components_
+    and mean_ arrays are the only place a refit's effect would actually be
+    observable.
+    """
     vectors = _vectors(20)
-    positions_before, _ = projection.project_items(vectors)
-    snapshot = positions_before.copy()
+    projection.project_items(vectors)
+    model = projection._cache["model"]
+    components_before = model.components_.copy()
+    mean_before = model.mean_.copy()
 
     query = np.random.default_rng(2).standard_normal(1536)
     projection.project_query(query)
 
-    positions_after = projection._cache["positions"]
-    np.testing.assert_array_equal(snapshot, positions_after)
+    np.testing.assert_array_equal(components_before, model.components_)
+    np.testing.assert_array_equal(mean_before, model.mean_)
+
+
+def test_project_items_n_zero():
+    vectors = _vectors(0)
+
+    positions, meta = projection.project_items(vectors)
+
+    assert positions.shape == (0, 3)
+    assert meta == {"method": "pca", "n_items": 0, "explained_variance": None}
+
+
+def test_project_query_raises_after_n_zero():
+    vectors = _vectors(0)
+    projection.project_items(vectors)
+
+    with pytest.raises(RuntimeError):
+        projection.project_query(np.zeros(1536))
+
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_project_items_degenerate_n_pads_positions(n):
+    vectors = _vectors(n)
+
+    positions, meta = projection.project_items(vectors)
+
+    assert positions.shape == (n, 3)
+    assert meta["method"] == "pca"
+    assert meta["n_items"] == n
+    assert meta["explained_variance"] is None
+    # Columns beyond the fitted n_components are zero-padded.
+    np.testing.assert_array_equal(positions[:, n:], np.zeros((n, 3 - n)))
+
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_project_query_after_degenerate_n_fit_is_padded(n):
+    vectors = _vectors(n)
+    projection.project_items(vectors)
+
+    query = np.random.default_rng(3).standard_normal(1536)
+    result = projection.project_query(query)
+
+    assert result.shape == (3,)
+    np.testing.assert_array_equal(result[n:], np.zeros(3 - n))
+
+
+def test_project_items_at_umap_threshold_uses_umap():
+    """N == UMAP_THRESHOLD exactly must select UMAP: the switch is >=."""
+    vectors = _vectors(projection.UMAP_THRESHOLD)
+
+    positions, meta = projection.project_items(vectors)
+
+    assert positions.shape == (projection.UMAP_THRESHOLD, 3)
+    assert meta["method"] == "umap"
+
+
+def test_project_query_after_umap_fit():
+    """UMAP's .transform() (pynndescent-based) is a materially different
+    code path from PCA's linear projection and deserves its own coverage,
+    not just ad hoc verification.
+    """
+    vectors = _vectors(120)
+    projection.project_items(vectors)
+
+    query = np.random.default_rng(4).standard_normal(1536)
+    result = projection.project_query(query)
+
+    assert result.shape == (3,)
+    assert np.all(np.isfinite(result))
