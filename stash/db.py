@@ -9,7 +9,7 @@ import openai
 DB_PATH = Path(__file__).parent.parent / "stash.db"
 
 
-def _connect() -> sqlite3.Connection:
+def connect() -> sqlite3.Connection:
     """Open a connection with sqlite-vec loaded."""
     conn = sqlite3.connect(DB_PATH)
     conn.enable_load_extension(True)
@@ -21,7 +21,7 @@ def _connect() -> sqlite3.Connection:
 
 def init_db() -> None:
     """Create tables if they don't exist. Call once at startup."""
-    conn = _connect()
+    conn = connect()
     try:
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS items (
@@ -29,7 +29,7 @@ def init_db() -> None:
               name           TEXT NOT NULL,
               box_id         TEXT NOT NULL,
               location       TEXT NOT NULL,
-              location_photo TEXT NOT NULL,
+              location_photo TEXT,
               contents_photo TEXT,
               category       TEXT,
               quantity       INTEGER DEFAULT 1,
@@ -70,7 +70,7 @@ def save_box(
 
     Returns {"saved": N, "box_id": box_id} where N is item count.
     """
-    conn = _connect()
+    conn = connect()
     try:
         # Delete existing rows for this box_id
         existing_ids = [
@@ -87,8 +87,8 @@ def save_box(
             )
         conn.execute("DELETE FROM items WHERE box_id = ?", (box_id,))
 
-        loc_photo = location_photo or ""
-        con_photo = contents_photo
+        loc_photo = location_photo or None
+        con_photo = contents_photo or None
 
         for item in items:
             name = item["name"]
@@ -117,10 +117,12 @@ def save_box(
             )
 
         conn.commit()
+        return {"saved": len(items), "box_id": box_id}
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
-
-    return {"saved": len(items), "box_id": box_id}
 
 
 def get_box(box_id: str) -> dict:
@@ -130,7 +132,7 @@ def get_box(box_id: str) -> dict:
              "contents_photo": ..., "items": [...]}
     or {"box_id": box_id, "items": []} if not found.
     """
-    conn = _connect()
+    conn = connect()
     try:
         rows = conn.execute(
             """SELECT name, location, location_photo, contents_photo,
@@ -161,7 +163,7 @@ def get_box(box_id: str) -> dict:
     return {
         "box_id": box_id,
         "location": first["location"],
-        "location_photo": first["location_photo"],
-        "contents_photo": first["contents_photo"],
+        "location_photo": first["location_photo"] or None,
+        "contents_photo": first["contents_photo"] or None,
         "items": items,
     }

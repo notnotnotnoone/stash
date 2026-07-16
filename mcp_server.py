@@ -67,6 +67,14 @@ def save_box(
     parts = [f"Saved {n} item{'s' if n != 1 else ''} to {box_id} ({location})."]
     if resolved_location_photo or resolved_contents_photo:
         parts.append("Photos moved to photos/.")
+
+    warnings = []
+    if location_photo and not resolved_location_photo:
+        warnings.append(f"Warning: location photo '{location_photo}' not found in inbox/{box_id}/")
+    if contents_photo and not resolved_contents_photo:
+        warnings.append(f"Warning: contents photo '{contents_photo}' not found in inbox/{box_id}/")
+    parts.extend(warnings)
+
     return " ".join(parts)
 
 

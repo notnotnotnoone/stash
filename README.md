@@ -14,6 +14,12 @@ Set your OpenAI API key:
 export OPENAI_API_KEY=sk-...
 ```
 
+Optionally, set the FlexRouter config path (defaults to `C:/projects/router/flexrouter.yaml`):
+
+```bash
+export FLEXROUTER_CONFIG=/path/to/your/flexrouter.yaml
+```
+
 Register the MCP server in Claude Desktop (`claude_desktop_config.json`):
 
 ```json

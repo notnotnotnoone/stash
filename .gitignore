@@ -1,6 +1,12 @@
 stash.db
-photos/
-inbox/
+photos/*.jpg
+photos/*.jpeg
+photos/*.png
+photos/*.gif
+inbox/**/*.jpg
+inbox/**/*.jpeg
+inbox/**/*.png
+inbox/**/*.gif
 __pycache__/
 *.pyc
 .env

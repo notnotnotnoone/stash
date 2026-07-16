@@ -1,16 +1,16 @@
 """Stash query web app — FastAPI server with semantic search and FlexRouter reasoning."""
 
-import sqlite3
+import os
 import struct
 from pathlib import Path
 
-import sqlite_vec
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import stash.db
+from stash.db import connect
 from flexrouter import FlexRouter
 
 app = FastAPI(title="Stash")
@@ -20,16 +20,17 @@ BASE_DIR = Path(__file__).parent
 
 @app.on_event("startup")
 async def startup():
+    Path("photos").mkdir(exist_ok=True)
+    Path("inbox").mkdir(exist_ok=True)
     stash.db.init_db()
 
 # Mount static and photos directories
 app.mount("/static", StaticFiles(directory="static"), name="static")
 app.mount("/photos", StaticFiles(directory="photos"), name="photos")
 
-# FlexRouter instance — config path passed explicitly
-router = FlexRouter("C:/projects/router/flexrouter.yaml")
-
-DB_PATH = Path(__file__).parent / "stash.db"
+# FlexRouter instance — config path from env var, falls back to default
+FLEXROUTER_CONFIG = os.getenv("FLEXROUTER_CONFIG", "C:/projects/router/flexrouter.yaml")
+router = FlexRouter(FLEXROUTER_CONFIG)
 
 SYSTEM_PROMPT = (
     "You are an inventory assistant. The user is asking about items stored in labeled boxes.\n"
@@ -44,11 +45,7 @@ def search_items(query: str, k: int = 5) -> list[dict]:
     vec = stash.db.embed(query)
     blob = struct.pack(f"{len(vec)}f", *vec)
 
-    conn = sqlite3.connect(DB_PATH)
-    conn.enable_load_extension(True)
-    sqlite_vec.load(conn)
-    conn.enable_load_extension(False)
-    conn.row_factory = sqlite3.Row
+    conn = connect()
 
     try:
         rows = conn.execute(
@@ -65,7 +62,13 @@ def search_items(query: str, k: int = 5) -> list[dict]:
     finally:
         conn.close()
 
-    return [dict(row) for row in rows]
+    results = [dict(row) for row in rows]
+    for r in results:
+        if r.get("location_photo") == "":
+            r["location_photo"] = None
+        if r.get("contents_photo") == "":
+            r["contents_photo"] = None
+    return results
 
 
 class SearchRequest(BaseModel):
@@ -121,7 +124,6 @@ def search(body: SearchRequest) -> JSONResponse:
             f"Found: {top['name']} in box {top['box_id']}, {top['location']}."
         )
 
-    top_result = results[0]
     photo_path = results[0].get("location_photo") if results else None
     if photo_path and not Path(BASE_DIR / photo_path).exists():
         photo_path = None
