@@ -55,6 +55,7 @@ def client():
     with (
         patch.object(web_app, "search_items", return_value=FAKE_CANDIDATES),
         patch.object(web_app.router, "generate", return_value=FAKE_LLM_RESPONSE),
+        patch("web_app.Path.exists", return_value=True),
     ):
         with TestClient(web_app.app) as c:
             yield c
@@ -118,3 +119,51 @@ def test_get_root_returns_200() -> None:
     assert resp.status_code == 200
     # Should be HTML
     assert "text/html" in resp.headers.get("content-type", "")
+
+
+def test_search_empty_query_returns_validation_message() -> None:
+    """POST /search with empty query returns 200 with 'Please enter a question.' answer."""
+    import web_app
+
+    with TestClient(web_app.app) as c:
+        resp = c.post("/search", json={"query": "   "})
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["answer"] == "Please enter a question."
+    assert data["results"] == []
+    assert data["location_photo"] is None
+
+
+def test_search_missing_photo_returns_null_location_photo() -> None:
+    """POST /search where location_photo path does not exist on disk returns location_photo: null."""
+    import web_app
+
+    # Candidates with a photo path that definitely does not exist on disk
+    fake_candidates_missing_photo = [
+        {
+            "id": 99,
+            "name": "widget",
+            "box_id": "TEST-01",
+            "location": "attic",
+            "location_photo": "photos/NONEXISTENT_location.jpg",
+            "contents_photo": None,
+            "category": "misc",
+            "quantity": 1,
+            "confidence": "confirmed",
+            "notes": None,
+            "added_at": "2024-01-01",
+            "distance": 0.1,
+        }
+    ]
+
+    with (
+        patch.object(web_app, "search_items", return_value=fake_candidates_missing_photo),
+        patch.object(web_app.router, "generate", return_value=FAKE_LLM_RESPONSE),
+    ):
+        with TestClient(web_app.app) as c:
+            resp = c.post("/search", json={"query": "widget"})
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["location_photo"] is None

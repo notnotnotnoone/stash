@@ -15,6 +15,13 @@ from flexrouter import FlexRouter
 
 app = FastAPI(title="Stash")
 
+BASE_DIR = Path(__file__).parent
+
+
+@app.on_event("startup")
+async def startup():
+    stash.db.init_db()
+
 # Mount static and photos directories
 app.mount("/static", StaticFiles(directory="static"), name="static")
 app.mount("/photos", StaticFiles(directory="photos"), name="photos")
@@ -74,7 +81,11 @@ def index() -> FileResponse:
 @app.post("/search")
 def search(body: SearchRequest) -> JSONResponse:
     """Embed query, KNN search, LLM reasoning, return answer + results."""
-    results = search_items(body.query)
+    query = body.query.strip()
+    if not query:
+        return JSONResponse({"answer": "Please enter a question.", "results": [], "location_photo": None})
+
+    results = search_items(query)
 
     if not results:
         return JSONResponse({
@@ -94,7 +105,7 @@ def search(body: SearchRequest) -> JSONResponse:
     candidates_text = "\n".join(lines)
 
     user_message = (
-        f'Query: "{body.query}"\n\nInventory candidates:\n{candidates_text}'
+        f'Query: "{query}"\n\nInventory candidates:\n{candidates_text}'
     )
 
     system_msg = {"role": "system", "content": SYSTEM_PROMPT}
@@ -111,10 +122,10 @@ def search(body: SearchRequest) -> JSONResponse:
         )
 
     top_result = results[0]
-    location_photo = top_result.get("location_photo") or None
-    # Normalize empty string to None
-    if location_photo == "":
-        location_photo = None
+    photo_path = results[0].get("location_photo") if results else None
+    if photo_path and not Path(BASE_DIR / photo_path).exists():
+        photo_path = None
+    location_photo = photo_path or None
 
     return JSONResponse({
         "answer": answer,
