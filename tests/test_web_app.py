@@ -1,112 +1,114 @@
-"""Tests for the Stash query web app (web_app.py)."""
+"""Tests for the Stash query web app (web_app.py).
 
-from unittest.mock import MagicMock, patch
+web_app consumes stash.projection (project_items, project_query, invalidate), which is being
+written by a different agent in a different worktree and may not exist here. Every test that
+exercises the /search endpoint patches those three names on web_app with create=True, plus the
+DB-touching internals (_knn_all, _all_item_vectors) so nothing here ever needs a real sqlite
+file, and stash.db.embed / web_app.router.generate so nothing hits a network.
+"""
 
+from unittest.mock import patch
+
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-FAKE_CANDIDATES = [
-    {
-        "id": 1,
-        "name": "power bank",
-        "box_id": "SHED-01",
-        "location": "shed, top shelf",
-        "location_photo": "photos/SHED-01_location.jpg",
-        "contents_photo": None,
-        "category": "electronics",
+FAKE_VECTOR = [0.0] * 1536
+
+
+def make_item(
+    id,
+    name,
+    box_id="SHED-01",
+    location="shed, top shelf",
+    distance=0.5,
+    tags=None,
+    attributes=None,
+    location_photo=None,
+    contents_photo=None,
+):
+    return {
+        "id": id,
+        "name": name,
+        "box_id": box_id,
+        "location": location,
+        "location_photo": location_photo,
+        "contents_photo": contents_photo,
+        "tags": tags or [],
+        "attributes": attributes or [],
         "quantity": 1,
         "confidence": "confirmed",
         "notes": None,
         "added_at": "2024-01-01",
-        "distance": 0.1,
-    },
-    {
-        "id": 2,
-        "name": "USB charger",
-        "box_id": "SHED-01",
-        "location": "shed, top shelf",
-        "location_photo": "photos/SHED-01_location.jpg",
-        "contents_photo": None,
-        "category": "electronics",
-        "quantity": 1,
-        "confidence": "confirmed",
-        "notes": None,
-        "added_at": "2024-01-01",
-        "distance": 0.2,
-    },
+        "distance": distance,
+    }
+
+
+FAKE_ITEMS = [
+    make_item(
+        1,
+        "power bank",
+        distance=0.30,
+        tags=[{"tag": "electronics", "confidence": 0.95}],
+        attributes=[{"key": "color", "value": "black", "confidence": 0.9}],
+        location_photo="photos/SHED-01_location.jpg",
+    ),
+    make_item(
+        2,
+        "USB charger",
+        distance=0.45,
+        tags=[{"tag": "electronics", "confidence": 0.9}],
+    ),
 ]
 
 FAKE_LLM_RESPONSE = {
+    "model": "cerebras/zai-glm-4.7",
     "choices": [
-        {
-            "message": {
-                "content": "Yes — you have a power bank in SHED-01, shed top shelf."
-            }
-        }
-    ]
+        {"message": {"content": "Yes — you have a power bank in SHED-01, shed top shelf."}}
+    ],
 }
+
+
+def _fake_project_items(vectors):
+    """Stand-in for stash.projection.project_items: N vectors -> (N, 3) zero positions + meta."""
+    n = len(vectors)
+    return np.zeros((n, 3)), {
+        "method": "pca",
+        "n_items": n,
+        "explained_variance": [0.5, 0.3, 0.1],
+    }
 
 
 @pytest.fixture()
 def client():
-    """Return a TestClient with search_items and router patched."""
+    """TestClient with the DB layer and stash.projection fully mocked out."""
     import web_app
 
     with (
-        patch.object(web_app, "search_items", return_value=FAKE_CANDIDATES),
+        patch.object(web_app, "_knn_all", return_value=FAKE_ITEMS),
+        patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
+        patch("stash.db.embed", return_value=FAKE_VECTOR),
         patch.object(web_app.router, "generate", return_value=FAKE_LLM_RESPONSE),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items, create=True),
+        patch.object(
+            web_app, "project_query", return_value=np.array([1.0, 2.0, 3.0]), create=True
+        ),
+        patch.object(web_app, "invalidate", create=True),
         patch("web_app.Path.exists", return_value=True),
     ):
         with TestClient(web_app.app) as c:
             yield c
 
 
-def test_search_returns_answer_results_photo(client: TestClient) -> None:
-    """POST /search with a valid query returns 200 with all expected fields."""
+def test_search_returns_full_payload(client: TestClient) -> None:
+    """POST /search with a valid query returns 200 with the full contract shape."""
     resp = client.post("/search", json={"query": "do I have a power bank"})
     assert resp.status_code == 200
     data = resp.json()
-    assert "answer" in data
-    assert "results" in data
-    assert "location_photo" in data
+    assert "power bank" in data["answer"]
+    assert data["location_photo"] == "photos/SHED-01_location.jpg"
     assert len(data["results"]) == 2
     assert data["results"][0]["name"] == "power bank"
-    assert data["location_photo"] == "photos/SHED-01_location.jpg"
-    assert "power bank" in data["answer"]
-
-
-def test_search_empty_results_returns_nothing_found() -> None:
-    """POST /search when search_items returns [] returns the 'nothing found' response."""
-    import web_app
-
-    with patch.object(web_app, "search_items", return_value=[]):
-        with TestClient(web_app.app) as c:
-            resp = c.post("/search", json={"query": "unicorn"})
-
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["results"] == []
-    assert data["location_photo"] is None
-    assert "don't see anything" in data["answer"].lower() or "nothing" in data["answer"].lower()
-
-
-def test_search_flexrouter_exception_falls_back() -> None:
-    """POST /search when FlexRouter raises an exception returns a plain string answer (no crash)."""
-    import web_app
-
-    with (
-        patch.object(web_app, "search_items", return_value=FAKE_CANDIDATES),
-        patch.object(web_app.router, "generate", side_effect=RuntimeError("provider down")),
-    ):
-        with TestClient(web_app.app) as c:
-            resp = c.post("/search", json={"query": "power bank"})
-
-    assert resp.status_code == 200
-    data = resp.json()
-    assert isinstance(data["answer"], str)
-    assert len(data["answer"]) > 0
-    # Should still return results even during fallback
-    assert len(data["results"]) > 0
 
 
 def test_get_root_returns_200() -> None:
@@ -117,49 +119,304 @@ def test_get_root_returns_200() -> None:
         resp = c.get("/")
 
     assert resp.status_code == 200
-    # Should be HTML
     assert "text/html" in resp.headers.get("content-type", "")
 
 
-def test_search_empty_query_returns_validation_message() -> None:
-    """POST /search with empty query returns 200 with 'Please enter a question.' answer."""
+def test_search_empty_query_returns_validation_message_no_llm_call() -> None:
+    """Empty query -> 200, 'Please enter a question.', and the LLM is never called."""
     import web_app
 
-    with TestClient(web_app.app) as c:
-        resp = c.post("/search", json={"query": "   "})
+    with patch.object(web_app.router, "generate") as mock_generate:
+        with TestClient(web_app.app) as c:
+            resp = c.post("/search", json={"query": "   "})
 
     assert resp.status_code == 200
     data = resp.json()
     assert data["answer"] == "Please enter a question."
     assert data["results"] == []
     assert data["location_photo"] is None
+    mock_generate.assert_not_called()
 
 
-def test_search_missing_photo_returns_null_location_photo() -> None:
-    """POST /search where location_photo path does not exist on disk returns location_photo: null."""
+def test_everything_beyond_prefilter_returns_no_without_llm_call() -> None:
+    """Every candidate beyond the 1.2 noise prefilter -> the NO answer, free and instant.
+
+    This is one of the two behaviours this rewrite exists for: the fill comes back empty, so
+    /search must never call the LLM (the whole point of failing fast on nothing-survived).
+    """
     import web_app
 
-    # Candidates with a photo path that definitely does not exist on disk
-    fake_candidates_missing_photo = [
-        {
-            "id": 99,
-            "name": "widget",
-            "box_id": "TEST-01",
-            "location": "attic",
-            "location_photo": "photos/NONEXISTENT_location.jpg",
-            "contents_photo": None,
-            "category": "misc",
-            "quantity": 1,
-            "confidence": "confirmed",
-            "notes": None,
-            "added_at": "2024-01-01",
-            "distance": 0.1,
-        }
+    far_items = [
+        make_item(1, "box of screws", distance=1.35),
+        make_item(2, "kayak paddle", distance=1.27),
     ]
 
     with (
-        patch.object(web_app, "search_items", return_value=fake_candidates_missing_photo),
+        patch.object(web_app, "_knn_all", return_value=far_items),
+        patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
+        patch("stash.db.embed", return_value=FAKE_VECTOR),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items, create=True),
+        patch.object(
+            web_app, "project_query", return_value=np.array([0.0, 0.0, 0.0]), create=True
+        ),
+        patch.object(web_app.router, "generate") as mock_generate,
+    ):
+        with TestClient(web_app.app) as c:
+            resp = c.post("/search", json={"query": "do I have a screwdriver"})
+
+    assert resp.status_code == 200
+    data = resp.json()
+    mock_generate.assert_not_called()
+    assert "no" in data["answer"].lower() or "don't" in data["answer"].lower()
+    assert all(r["in_fill"] is False for r in data["results"])
+    # geometry_nearest is still populated (display-only) even though nothing made the fill.
+    assert data["geometry_nearest"]["name"] == "kayak paddle"
+    assert data["geometry_nearest"]["distance"] == 1.27
+
+
+def test_budget_fill_stops_at_token_budget() -> None:
+    """budget_fill must stop filling once the next item would exceed TOKEN_BUDGET."""
+    import web_app
+
+    # A fixed-cost fake tokenizer removes any dependency on real tiktoken behaviour or on the
+    # exact text serialize_item produces — every item costs exactly COST_PER_ITEM tokens.
+    COST_PER_ITEM = 20
+
+    class _FixedCostEncoder:
+        def encode(self, text):
+            return [0] * COST_PER_ITEM
+
+    many_items = [make_item(i, f"item {i}", distance=0.1 + i * 0.0001) for i in range(400)]
+
+    with (
+        patch.object(web_app, "_knn_all", return_value=many_items),
+        patch.object(web_app.tiktoken, "get_encoding", return_value=_FixedCostEncoder()),
+    ):
+        filled, stats = web_app.budget_fill(FAKE_VECTOR)
+
+    assert stats["tokens"] <= web_app.TOKEN_BUDGET
+    assert stats["filled"] < stats["considered"]
+    assert stats["considered"] == 400
+    assert len(filled) == stats["filled"]
+    # 4000 / 20 = 200 items fit exactly (no tag groups here to push past that).
+    assert stats["filled"] == web_app.TOKEN_BUDGET // COST_PER_ITEM
+
+
+def test_budget_fill_never_splits_a_tag_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If any item carrying tag T is in the fill, every item carrying T must be too."""
+    import web_app
+
+    monkeypatch.setattr(web_app, "TOKEN_BUDGET", 60)
+
+    COST_PER_ITEM = 10
+
+    class _FixedCostEncoder:
+        def encode(self, text):
+            return [0] * COST_PER_ITEM
+
+    # 4 filler items (40 tokens) push the budget right up against the edge, then a 3-member
+    # tag group arrives: item at 40->50 fits, at 50->60 fits, at 60->70 would NOT fit under the
+    # plain walk — that's the split the completion pass must repair (70 <= 60 * 1.2 = 72, so it
+    # stays within the 20% tolerance and must be pulled in whole).
+    filler = [make_item(100 + i, f"filler {i}", distance=0.1 + i * 0.001) for i in range(4)]
+    group_tag = {"tag": "matching-set", "confidence": 0.9}
+    group = [
+        make_item(1, "left shoe", distance=0.5, tags=[group_tag]),
+        make_item(2, "right shoe", distance=0.51, tags=[group_tag]),
+        make_item(3, "shoe box", distance=0.52, tags=[group_tag]),
+    ]
+    all_items = filler + group
+
+    with (
+        patch.object(web_app, "_knn_all", return_value=all_items),
+        patch.object(web_app.tiktoken, "get_encoding", return_value=_FixedCostEncoder()),
+    ):
+        filled, stats = web_app.budget_fill(FAKE_VECTOR)
+
+    filled_ids = {it["id"] for it in filled}
+    assert {1, 2, 3}.issubset(filled_ids), f"tag group was split: filled ids = {filled_ids}"
+    assert "matching-set" not in stats["truncated_groups"]
+
+
+def test_budget_fill_records_truncated_group_when_over_tolerance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A group completion that would blow the budget by more than 20% is left incomplete."""
+    import web_app
+
+    monkeypatch.setattr(web_app, "TOKEN_BUDGET", 60)
+
+    COST_PER_ITEM = 10
+
+    class _FixedCostEncoder:
+        def encode(self, text):
+            return [0] * COST_PER_ITEM
+
+    filler = [make_item(100 + i, f"filler {i}", distance=0.1 + i * 0.001) for i in range(5)]
+    group_tag = {"tag": "big-set", "confidence": 0.9}
+    # 5 filler items = 50 tokens. One group member fits (50 -> 60). The other four (40 more
+    # tokens, total 100) would blow past 60 * 1.2 = 72, so the group must be left incomplete.
+    group = [make_item(i, f"member {i}", distance=0.6 + i * 0.001, tags=[group_tag]) for i in range(1, 6)]
+    all_items = filler + group
+
+    with (
+        patch.object(web_app, "_knn_all", return_value=all_items),
+        patch.object(web_app.tiktoken, "get_encoding", return_value=_FixedCostEncoder()),
+    ):
+        filled, stats = web_app.budget_fill(FAKE_VECTOR)
+
+    filled_ids = {it["id"] for it in filled}
+    assert "big-set" in stats["truncated_groups"]
+    # The group is not fully present.
+    assert not {1, 2, 3, 4, 5}.issubset(filled_ids)
+
+
+def test_geometry_nearest_is_true_min_distance_even_when_model_disagrees() -> None:
+    """geometry_nearest must reflect raw minimum distance regardless of the model's answer.
+
+    This is the other behaviour this rewrite exists for: the geometry can be confidently
+    wrong (box of screws is nearest) while the model correctly says no — geometry_nearest must
+    show that divergence, not paper over it.
+    """
+    import web_app
+
+    items = [
+        make_item(1, "box of screws", distance=0.30),
+        make_item(2, "screwdriver", distance=0.95),
+    ]
+    llm_response = {
+        "model": "cerebras/zai-glm-4.7",
+        "choices": [
+            {
+                "message": {
+                    "content": (
+                        "No, you don't have a screwdriver — only a box of screws, "
+                        "which is not the same thing."
+                    )
+                }
+            }
+        ],
+    }
+
+    with (
+        patch.object(web_app, "_knn_all", return_value=items),
+        patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
+        patch("stash.db.embed", return_value=FAKE_VECTOR),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items, create=True),
+        patch.object(
+            web_app, "project_query", return_value=np.array([0.0, 0.0, 0.0]), create=True
+        ),
+        patch.object(web_app.router, "generate", return_value=llm_response),
+    ):
+        with TestClient(web_app.app) as c:
+            resp = c.post("/search", json={"query": "do I have a screwdriver"})
+
+    data = resp.json()
+    assert data["geometry_nearest"]["name"] == "box of screws"
+    assert data["geometry_nearest"]["distance"] == 0.30
+    assert "no" in data["answer"].lower()
+
+
+def test_flexrouter_exception_falls_back_to_plain_string(client: TestClient) -> None:
+    """FlexRouter raising falls back to a plain-text answer instead of crashing."""
+    import web_app
+
+    with patch.object(web_app.router, "generate", side_effect=RuntimeError("provider down")):
+        resp = client.post("/search", json={"query": "power bank"})
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert isinstance(data["answer"], str)
+    assert len(data["answer"]) > 0
+    assert "power bank" in data["answer"]
+    assert len(data["results"]) > 0
+
+
+def test_response_contains_projector_fields(client: TestClient) -> None:
+    """Response must contain query_xyz, pipeline, prompt_sent, and results[].in_fill."""
+    resp = client.post("/search", json={"query": "power bank"})
+    data = resp.json()
+
+    assert "query_xyz" in data and len(data["query_xyz"]) == 3
+    assert "pipeline" in data and len(data["pipeline"]) >= 1
+    stages = {stage["stage"] for stage in data["pipeline"]}
+    assert {"embed", "fill", "reason"}.issubset(stages)
+    assert "prompt_sent" in data and isinstance(data["prompt_sent"], str) and data["prompt_sent"]
+    for r in data["results"]:
+        assert "in_fill" in r
+        assert "xyz" in r and len(r["xyz"]) == 3
+
+
+def test_prompt_sent_includes_below_gate_attribute() -> None:
+    """A below-0.8-confidence attribute must still reach the model's prompt as evidence."""
+    low_conf_items = [
+        make_item(
+            1,
+            "shirt",
+            box_id="ATTIC-03",
+            location="attic, east wall",
+            distance=0.62,
+            tags=[{"tag": "clothing", "confidence": 0.98}],
+            attributes=[
+                {"key": "color", "value": "green", "confidence": 0.99},
+                # Below CONFIDENCE_GATE (0.8) — kept out of the vector, but must still be
+                # visible to the model.
+                {"key": "damage", "value": "burn mark on sleeve", "confidence": 0.60},
+            ],
+        ),
+    ]
+
+    resp = client_post_via_fixture(low_conf_items)
+
+    data = resp.json()
+    assert "burn mark on sleeve" in data["prompt_sent"]
+    assert ".60" in data["prompt_sent"]
+
+
+def client_post_via_fixture(items):
+    """Small helper: build a fresh TestClient with the given items patched in, POST, return resp."""
+    import web_app
+
+    with (
+        patch.object(web_app, "_knn_all", return_value=items),
+        patch.object(
+            web_app, "_all_item_vectors", return_value=(list(range(1, len(items) + 1)), np.zeros((len(items), 1536)))
+        ),
+        patch("stash.db.embed", return_value=FAKE_VECTOR),
         patch.object(web_app.router, "generate", return_value=FAKE_LLM_RESPONSE),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items, create=True),
+        patch.object(
+            web_app, "project_query", return_value=np.array([1.0, 2.0, 3.0]), create=True
+        ),
+    ):
+        with TestClient(web_app.app) as c:
+            return c.post("/search", json={"query": "green shirt with a burn mark"})
+
+
+def test_search_missing_photo_returns_null_location_photo() -> None:
+    """When location_photo doesn't exist on disk, location_photo comes back null."""
+    import web_app
+
+    missing_photo_items = [
+        make_item(
+            99,
+            "widget",
+            box_id="TEST-01",
+            location="attic",
+            distance=0.1,
+            location_photo="photos/NONEXISTENT_location.jpg",
+        )
+    ]
+
+    with (
+        patch.object(web_app, "_knn_all", return_value=missing_photo_items),
+        patch.object(web_app, "_all_item_vectors", return_value=([99], np.zeros((1, 1536)))),
+        patch("stash.db.embed", return_value=FAKE_VECTOR),
+        patch.object(web_app.router, "generate", return_value=FAKE_LLM_RESPONSE),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items, create=True),
+        patch.object(
+            web_app, "project_query", return_value=np.array([0.0, 0.0, 0.0]), create=True
+        ),
     ):
         with TestClient(web_app.app) as c:
             resp = c.post("/search", json={"query": "widget"})

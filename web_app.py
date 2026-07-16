@@ -1,8 +1,20 @@
-"""Stash query web app — FastAPI server with semantic search and FlexRouter reasoning."""
+"""Stash query web app — FastAPI server with token-budget fill and FlexRouter reasoning.
 
+v2 replaces top-k vector retrieval with a token-budget fill: rather than handing the model
+5 "nearest" candidates (a design that measurably buries the right answer — see budget_fill),
+we hand it every item that fits in TOKEN_BUDGET tokens, nearest-first, and let the model make
+every judgment. NO is the default answer; the model must name a specific matching item to say
+yes.
+"""
+
+import json
 import struct
+import time
+from collections import defaultdict
 from pathlib import Path
 
+import numpy as np
+import tiktoken
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -13,9 +25,30 @@ from stash.db import connect
 from stash.config import get as cfg
 from flexrouter import FlexRouter
 
+# stash/projection.py is owned by a different agent and may not exist yet in this tree.
+# Import defensively so module import (and therefore test collection) never fails on it;
+# every test that needs these patches them on web_app with create=True.
+try:
+    from stash.projection import project_items, project_query, invalidate
+except ImportError:
+    project_items = project_query = invalidate = None
+
 app = FastAPI(title="Stash")
 
 BASE_DIR = Path(__file__).parent
+
+TOKEN_BUDGET = 4000
+
+# Loose noise prefilter only — NOT a yes/no gate. Measured: "do I own a kayak?" nearest hit
+# was 1.27; real matches sit at 0.62-1.04. This exists only to keep absurd hits out of the
+# model's context, never to decide ownership.
+DISTANCE_PREFILTER = 1.2
+
+# A tag group whose completion would push total tokens more than this far past TOKEN_BUDGET
+# is left incomplete rather than let the fill grow unbounded.
+GROUP_OVERAGE_TOLERANCE = 0.2
+
+TOKEN_ENCODING = "cl100k_base"
 
 
 @app.on_event("startup")
@@ -31,21 +64,63 @@ app.mount("/photos", StaticFiles(directory="photos"), name="photos")
 router = FlexRouter(cfg("flexrouter_config"))
 
 SYSTEM_PROMPT = (
-    "You are an inventory assistant. The user is asking about items stored in labeled boxes.\n"
-    "Answer whether they own what they're looking for, which box it's in, and any useful context "
-    "(e.g. other items in the same box).\n"
-    "Be concise. If nothing matches, say so clearly."
+    "You are an inventory assistant for Stash, a catalogue of physical storage boxes.\n"
+    "\n"
+    "Default to NO. Only answer yes if you can name one specific item below that actually "
+    "matches what the user described. Owning something merely adjacent or similar is not "
+    "owning it — a box of screws is not a screwdriver, a phone case is not a phone. If nothing "
+    "in the list is a real match, say clearly that you don't have it. Do not hedge toward yes "
+    "just to be helpful.\n"
+    "\n"
+    "Each candidate line ends with a similarity distance (d=...). Distance is evidence, not "
+    "proof: a close distance means the item's recorded description resembles the query in "
+    "wording, not that it is the item. A far distance doesn't rule an item out either. Judge "
+    "each item on its actual name, tags, and attributes — not on the number.\n"
+    "\n"
+    "Weigh the user's remembered details by how reliably people actually recall them. People "
+    "misremember *which* mark, stain, or damage an item has constantly, but they essentially "
+    "never misremember colour or basic category. So an item that matches on category and "
+    "colour but has a different kind of damage than described is still a plausible match worth "
+    "surfacing to the user — while an item with the same damage but a different colour than "
+    "described is probably not theirs. When this kind of reasoning drives your answer, say so "
+    "briefly.\n"
+    "\n"
+    "Be concise. When the answer is yes, name the box ID and location.\n"
 )
 
 
-def search_items(query: str, k: int = 5) -> list[dict]:
-    """Embed query and run KNN search via sqlite-vec."""
-    vec = stash.db.embed(query)
-    blob = struct.pack(f"{len(vec)}f", *vec)
+def _fmt_conf(confidence: float) -> str:
+    """0.98 -> '.98'. Confidences are always < 1.0, so the leading zero is dead weight."""
+    return f"{confidence:.2f}"[1:]
 
+
+def serialize_item(item: dict) -> str:
+    """One compact line per item — this is what the model reads.
+
+    Includes every attribute, including those below the embedding confidence gate: the gate
+    shapes the vector, not what the model is allowed to read.
+    """
+    tags = item.get("tags") or []
+    attributes = item.get("attributes") or []
+    tags_str = " ".join(f"{t['tag']}({_fmt_conf(t['confidence'])})" for t in tags)
+    attrs_str = ", ".join(
+        f"{a['key']}: {a['value']}({_fmt_conf(a['confidence'])})" for a in attributes
+    )
+    distance = item.get("distance", 0.0)
+    return (
+        f"{item['name']} | {item['box_id']} | {item['location']} | "
+        f"tags: {tags_str} | {attrs_str} | d={distance:.2f}"
+    )
+
+
+def _knn_all(query_vec: list[float]) -> list[dict]:
+    """Every item, nearest-first, as full dicts with a 'distance' key. The one DB round trip."""
     conn = connect()
-
     try:
+        total = conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
+        if total == 0:
+            return []
+        blob = struct.pack(f"{len(query_vec)}f", *query_vec)
         rows = conn.execute(
             """
             SELECT i.*, e.distance
@@ -55,18 +130,145 @@ def search_items(query: str, k: int = 5) -> list[dict]:
               AND k = ?
             ORDER BY e.distance
             """,
-            (blob, k),
+            (blob, total),
         ).fetchall()
     finally:
         conn.close()
 
-    results = [dict(row) for row in rows]
-    for r in results:
-        if r.get("location_photo") == "":
-            r["location_photo"] = None
-        if r.get("contents_photo") == "":
-            r["contents_photo"] = None
-    return results
+    items = []
+    for row in rows:
+        it = dict(row)
+        it["tags"] = json.loads(it["tags"]) if it.get("tags") else []
+        it["attributes"] = json.loads(it["attributes"]) if it.get("attributes") else []
+        if it.get("location_photo") == "":
+            it["location_photo"] = None
+        if it.get("contents_photo") == "":
+            it["contents_photo"] = None
+        items.append(it)
+    return items
+
+
+def _all_item_vectors() -> tuple[list[int], np.ndarray]:
+    """Every item's raw embedding, id-ordered, for stash.projection.project_items."""
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT rowid, vec_to_json(embedding) AS vec_json FROM item_embeddings ORDER BY rowid"
+        ).fetchall()
+    finally:
+        conn.close()
+    ids = [row["rowid"] for row in rows]
+    vectors = np.array([json.loads(row["vec_json"]) for row in rows], dtype=np.float32)
+    return ids, vectors
+
+
+def _fill_from_items(all_items: list[dict]) -> tuple[list[dict], dict]:
+    """The budget-fill algorithm over an already-fetched item list. See budget_fill."""
+    considered = len(all_items)
+    by_distance = sorted(all_items, key=lambda it: it["distance"])
+
+    # Step 2: loose noise prefilter (not a yes/no gate).
+    candidates = [it for it in by_distance if it["distance"] <= DISTANCE_PREFILTER]
+
+    enc = tiktoken.get_encoding(TOKEN_ENCODING)
+    token_cache: dict[int, int] = {}
+
+    def token_count(item: dict) -> int:
+        if item["id"] not in token_cache:
+            token_cache[item["id"]] = len(enc.encode(serialize_item(item)))
+        return token_cache[item["id"]]
+
+    # Step 3: walk the sorted list, filling the budget.
+    filled: list[dict] = []
+    filled_ids: set = set()
+    tokens = 0
+    for item in candidates:
+        t = token_count(item)
+        if tokens + t > TOKEN_BUDGET:
+            break
+        filled.append(item)
+        filled_ids.add(item["id"])
+        tokens += t
+
+    # Step 4: never split a tag group — completion pass over the (prefiltered) candidate pool.
+    truncated_groups: list[str] = []
+    tag_members: dict[str, list[dict]] = defaultdict(list)
+    for item in candidates:
+        for tag in item.get("tags") or []:
+            tag_members[tag["tag"]].append(item)
+
+    for tag_name, members in tag_members.items():
+        member_ids = {m["id"] for m in members}
+        if not (member_ids & filled_ids):
+            continue  # this tag has no foothold in the fill; leave it alone
+        missing = [m for m in members if m["id"] not in filled_ids]
+        if not missing:
+            continue
+        added = sum(token_count(m) for m in missing)
+        if tokens + added <= TOKEN_BUDGET * (1 + GROUP_OVERAGE_TOLERANCE):
+            for m in missing:
+                filled.append(m)
+                filled_ids.add(m["id"])
+                tokens += token_count(m)
+        else:
+            truncated_groups.append(tag_name)
+
+    filled.sort(key=lambda it: it["distance"])
+
+    stats = {
+        "considered": considered,
+        "filled": len(filled),
+        "tokens": tokens,
+        "truncated_groups": truncated_groups,
+    }
+    return filled, stats
+
+
+def budget_fill(query_vec: list[float]) -> tuple[list[dict], dict]:
+    """KNN over all items, nearest-first, filling TOKEN_BUDGET.
+
+    -> (items, stats). items are full rows, nearest-first, filling TOKEN_BUDGET.
+    stats = {"considered": int, "filled": int, "tokens": int, "truncated_groups": [str]}
+    """
+    return _fill_from_items(_knn_all(query_vec))
+
+
+def _elapsed_ms(t0: float) -> int:
+    return int((time.perf_counter() - t0) * 1000)
+
+
+def _blank_response(answer: str) -> JSONResponse:
+    return JSONResponse({
+        "answer": answer,
+        "query_xyz": [0.0, 0.0, 0.0],
+        "geometry_nearest": None,
+        "results": [],
+        "pipeline": [],
+        "prompt_sent": "",
+        "location_photo": None,
+    })
+
+
+def _serialize_results(all_items: list[dict], filled_ids: set, xyz_by_id: dict) -> list[dict]:
+    return [
+        {
+            "name": it["name"],
+            "box_id": it["box_id"],
+            "location": it["location"],
+            "tags": it.get("tags") or [],
+            "attributes": it.get("attributes") or [],
+            "distance": it["distance"],
+            "xyz": xyz_by_id.get(it["id"], [0.0, 0.0, 0.0]),
+            "in_fill": it["id"] in filled_ids,
+        }
+        for it in all_items
+    ]
+
+
+def _build_user_message(query: str, filled: list[dict]) -> str:
+    lines = [serialize_item(it) for it in filled]
+    candidates_text = "\n".join(lines)
+    return f'Query: "{query}"\n\nCandidates (nearest first):\n{candidates_text}'
 
 
 class SearchRequest(BaseModel):
@@ -81,65 +283,99 @@ def index() -> FileResponse:
 
 @app.post("/search")
 def search(body: SearchRequest) -> JSONResponse:
-    """Embed query, KNN search, LLM reasoning, return answer + results."""
+    """Embed query, fill the token budget, reason over it, return the projector payload."""
     query = body.query.strip()
     if not query:
-        return JSONResponse({"answer": "Please enter a question.", "results": [], "location_photo": None})
+        return _blank_response("Please enter a question.")
 
-    results = search_items(query)
+    pipeline = []
 
-    if not results:
+    t0 = time.perf_counter()
+    query_vec = stash.db.embed(query)
+    pipeline.append({
+        "stage": "embed",
+        "ms": _elapsed_ms(t0),
+        "detail": "text-embedding-3-small",
+    })
+
+    t0 = time.perf_counter()
+    all_items = _knn_all(query_vec)
+    filled, stats = _fill_from_items(all_items)
+    filled_ids = {it["id"] for it in filled}
+    pipeline.append({
+        "stage": "fill",
+        "ms": _elapsed_ms(t0),
+        "detail": f"{stats['filled']} of {stats['considered']} items, {stats['tokens'] / 1000:.1f}k tok",
+    })
+
+    if not all_items:
+        return _blank_response("I don't have anything in your inventory yet.")
+
+    geometry_nearest_item = min(all_items, key=lambda it: it["distance"])
+    geometry_nearest = {
+        "name": geometry_nearest_item["name"],
+        "box_id": geometry_nearest_item["box_id"],
+        "distance": geometry_nearest_item["distance"],
+    }
+
+    # Positions for the projector UI. Always (re)project so results[].xyz and query_xyz come
+    # from the same fitted transform this request; project_items also fits+caches, which is
+    # what makes project_query usable below.
+    item_ids, vectors = _all_item_vectors()
+    positions, _meta = project_items(vectors)
+    try:
+        query_xyz = project_query(np.array(query_vec))
+    except RuntimeError:
+        # Nothing fitted since the last invalidate() (e.g. a concurrent write raced us) —
+        # refit once and retry.
+        positions, _meta = project_items(vectors)
+        query_xyz = project_query(np.array(query_vec))
+    xyz_by_id = {item_id: [float(x) for x in pos] for item_id, pos in zip(item_ids, positions)}
+
+    results = _serialize_results(all_items, filled_ids, xyz_by_id)
+
+    if not filled:
+        # Nothing survived the noise prefilter. NO, free and instant — no LLM call.
+        pipeline.append({"stage": "reason", "ms": 0, "detail": "skipped — empty fill"})
         return JSONResponse({
-            "answer": "I don't see anything like that in your inventory.",
-            "results": [],
+            "answer": "No, I don't see that in your inventory.",
+            "query_xyz": [float(x) for x in query_xyz],
+            "geometry_nearest": geometry_nearest,
+            "results": results,
+            "pipeline": pipeline,
+            "prompt_sent": "",
             "location_photo": None,
         })
 
-    # Format candidates for LLM
-    lines = []
-    for i, r in enumerate(results, 1):
-        category = r.get("category") or "unknown"
-        confidence = r.get("confidence") or "unknown"
-        lines.append(
-            f"{i}. {r['name']} — box {r['box_id']}, {r['location']} ({category}, {confidence})"
-        )
-    candidates_text = "\n".join(lines)
-
-    user_message = (
-        f'Query: "{query}"\n\nInventory candidates:\n{candidates_text}'
-    )
-
+    prompt_sent = _build_user_message(query, filled)
     system_msg = {"role": "system", "content": SYSTEM_PROMPT}
-    user_msg = {"role": "user", "content": user_message}
+    user_msg = {"role": "user", "content": prompt_sent}
 
+    t0 = time.perf_counter()
     try:
         response = router.generate(messages=[system_msg, user_msg], tier="default")
         answer = response["choices"][0]["message"]["content"]
+        model_detail = response.get("model", "unknown") if isinstance(response, dict) else "unknown"
     except Exception:
-        # Fallback: describe the top result as plain text
-        top = results[0]
-        answer = (
-            f"Found: {top['name']} in box {top['box_id']}, {top['location']}."
-        )
+        # Fallback: describe the nearest filled result as plain text.
+        top = filled[0]
+        answer = f"Found: {top['name']} in box {top['box_id']}, {top['location']}."
+        model_detail = "unknown"
+    pipeline.append({"stage": "reason", "ms": _elapsed_ms(t0), "detail": model_detail})
 
-    photo_path = results[0].get("location_photo") if results else None
+    top_filled = filled[0]
+    photo_path = top_filled.get("location_photo")
     if photo_path and not Path(BASE_DIR / photo_path).exists():
         photo_path = None
     location_photo = photo_path or None
 
     return JSONResponse({
         "answer": answer,
-        "results": [
-            {
-                "name": r["name"],
-                "box_id": r["box_id"],
-                "location": r["location"],
-                "location_photo": r.get("location_photo") or None,
-                "category": r.get("category"),
-                "confidence": r.get("confidence"),
-            }
-            for r in results
-        ],
+        "query_xyz": [float(x) for x in query_xyz],
+        "geometry_nearest": geometry_nearest,
+        "results": results,
+        "pipeline": pipeline,
+        "prompt_sent": prompt_sent,
         "location_photo": location_photo,
     })
 
