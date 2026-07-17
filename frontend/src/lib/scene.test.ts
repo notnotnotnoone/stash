@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest"
 
 import {
   BOX_TOKENS,
+  CAMERA_FOV_DEGREES,
   DIM_OPACITY,
   FULL_OPACITY,
+  MIN_FIT_RADIUS,
   UNCLUSTERED_TOKEN,
   VIEW_RADIUS,
   applyNormalization,
@@ -11,9 +13,11 @@ import {
   clusterColorToken,
   colorTokenFor,
   computeNormalization,
+  fitCameraDistance,
   hoverLabel,
   itemHasTag,
   itemOpacity,
+  nearestNeighbourLinks,
   resolveToken,
   type ProjectorItem,
 } from "@/lib/scene"
@@ -201,6 +205,133 @@ describe("resolveToken", () => {
 
   it("throws on a missing token rather than inventing a colour", () => {
     expect(() => resolveToken(source, "--nope")).toThrow(/--nope/)
+  })
+})
+
+describe("nearestNeighbourLinks", () => {
+  it("connects each point to its k nearest neighbours in projected space", () => {
+    // Three points on a line: 0 and 1 are close, 2 is far off to the side.
+    // At k=1, 0's nearest is 1, 1's nearest is 0 (mutual — one edge), and
+    // 2's nearest is 1.
+    const placed: [number, number, number][] = [
+      [0, 0, 0],
+      [1, 0, 0],
+      [10, 0, 0],
+    ]
+    const pairs = nearestNeighbourLinks(placed, 1)
+    expect(pairs).toEqual(
+      expect.arrayContaining([
+        [0, 1],
+        [1, 2],
+      ]),
+    )
+    expect(pairs.length).toBe(2)
+  })
+
+  it("dedupes a mutual nearest-neighbour pair into a single edge", () => {
+    const placed: [number, number, number][] = [
+      [0, 0, 0],
+      [1, 0, 0],
+    ]
+    const pairs = nearestNeighbourLinks(placed, 1)
+    expect(pairs).toEqual([[0, 1]])
+  })
+
+  it("returns no edges for fewer than two points", () => {
+    expect(nearestNeighbourLinks([], 2)).toEqual([])
+    expect(nearestNeighbourLinks([[0, 0, 0]], 2)).toEqual([])
+  })
+
+  it("caps k at the number of available neighbours rather than erroring", () => {
+    const placed: [number, number, number][] = [
+      [0, 0, 0],
+      [1, 0, 0],
+      [2, 0, 0],
+    ]
+    // k=5 requested, only 2 other points exist per node.
+    const pairs = nearestNeighbourLinks(placed, 5)
+    expect(pairs.length).toBe(3) // a fully connected triangle, no duplicates
+  })
+})
+
+describe("fitCameraDistance", () => {
+  const halfFovY = (CAMERA_FOV_DEGREES * Math.PI) / 360
+
+  it("floors at MIN_FIT_RADIUS so a tightly clustered or empty set doesn't zoom to point-blank", () => {
+    const empty = fitCameraDistance([], 1, CAMERA_FOV_DEGREES, 1)
+    const clustered = fitCameraDistance([[0.01, 0.01, 0]], 1, CAMERA_FOV_DEGREES, 1)
+    const expected = MIN_FIT_RADIUS / Math.tan(halfFovY)
+    expect(empty).toBeCloseTo(expected)
+    expect(clustered).toBeCloseTo(expected)
+  })
+
+  it("ignores Z entirely — only the X/Y screen-plane footprint is framed", () => {
+    // A point spread far along Z (depth) but sitting at the origin in X/Y
+    // should need no more distance than an empty set: depth was never using
+    // screen space at the resting camera angle.
+    const deepOnly = fitCameraDistance([[0, 0, 9]], 1, CAMERA_FOV_DEGREES, 1)
+    const empty = fitCameraDistance([], 1, CAMERA_FOV_DEGREES, 1)
+    expect(deepOnly).toBeCloseTo(empty)
+  })
+
+  it("grows with the farthest point's Y extent from the origin", () => {
+    const near = fitCameraDistance([[0, 5, 0]], 1)
+    const far = fitCameraDistance([[0, 9, 0]], 1)
+    expect(far).toBeGreaterThan(near)
+  })
+
+  it("uses whichever point has the largest extent on an axis, not the last in the array", () => {
+    const withFar = fitCameraDistance(
+      [
+        [0, 1, 0],
+        [0, 9, 0],
+        [0, 2, 0],
+      ],
+      1,
+    )
+    const farAlone = fitCameraDistance([[0, 9, 0]], 1)
+    expect(withFar).toBeCloseTo(farAlone)
+  })
+
+  it("binds on whichever axis demands more distance, combining X and Y independently", () => {
+    // A point that's wide on X and another that's tall on Y — the fit must
+    // satisfy both, not just whichever came from the single farthest point.
+    const combined = fitCameraDistance(
+      [
+        [9, 0, 0],
+        [0, 9, 0],
+      ],
+      1,
+    )
+    const xOnly = fitCameraDistance([[9, 0, 0]], 1)
+    const yOnly = fitCameraDistance([[0, 9, 0]], 1)
+    expect(combined).toBeCloseTo(Math.max(xOnly, yOnly))
+  })
+
+  it("scales linearly with padding", () => {
+    const base = fitCameraDistance([[0, 9, 0]], 1, CAMERA_FOV_DEGREES, 1)
+    const padded = fitCameraDistance([[0, 9, 0]], 1, CAMERA_FOV_DEGREES, 2)
+    expect(padded).toBeCloseTo(base * 2)
+  })
+
+  it("needs less distance for the same X extent on a wider (landscape) canvas", () => {
+    // More horizontal FOV at a given distance means the same X spread fits
+    // closer up — the whole point of accounting for aspect at all.
+    const square = fitCameraDistance([[9, 0, 0]], 1)
+    const landscape = fitCameraDistance([[9, 0, 0]], 2)
+    expect(landscape).toBeLessThan(square)
+  })
+
+  it("needs more distance for the same X extent on a narrower (portrait) canvas", () => {
+    const square = fitCameraDistance([[9, 0, 0]], 1)
+    const portrait = fitCameraDistance([[9, 0, 0]], 0.5)
+    expect(portrait).toBeGreaterThan(square)
+  })
+
+  it("Y-axis framing is unaffected by aspect — only X trades off against canvas width", () => {
+    const square = fitCameraDistance([[0, 9, 0]], 1)
+    const landscape = fitCameraDistance([[0, 9, 0]], 2)
+    expect(landscape).toBeCloseTo(square)
   })
 })
 

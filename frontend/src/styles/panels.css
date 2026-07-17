@@ -38,6 +38,21 @@
   background: var(--panel);
   border-bottom: 1px solid var(--line);
   padding: var(--gap-2) var(--gap-3);
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+.pipeline::-webkit-scrollbar {
+  height: 8px;
+}
+
+.pipeline::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.pipeline::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: var(--r-sm);
 }
 
 .pipeline-track {
@@ -395,6 +410,22 @@
   color: var(--txt);
   white-space: pre;
   tab-size: 2;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) var(--panel-2);
+}
+
+.inspector-prompt::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.inspector-prompt::-webkit-scrollbar-track {
+  background: var(--panel-2);
+}
+
+.inspector-prompt::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: var(--r-sm);
 }
 
 .inspector-projection {

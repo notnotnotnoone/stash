@@ -75,6 +75,27 @@ export const FULL_OPACITY = 1
 /** Half-width of the view volume the raw projection is fitted into. */
 export const VIEW_RADIUS = 10
 
+/** The camera's vertical field of view, in degrees. Pulled out as a constant
+ *  (rather than left as a literal in createScene's PerspectiveCamera call)
+ *  because fitCameraDistance needs the same number and is unit-tested
+ *  independent of a live WebGL context. */
+export const CAMERA_FOV_DEGREES = 50
+
+/** Floor for fitCameraDistance's fitted radius. computeNormalization only
+ *  guarantees the *widest single axis* reaches VIEW_RADIUS — a small or
+ *  lopsided inventory (23 items, say) can have a true bounding radius well
+ *  under that, and fitting the camera tightly to it is exactly the point.
+ *  But fitting to literally zero (one item, or several stacked near the
+ *  centroid) would zoom the camera to point-blank range and crop the
+ *  spatial grid down to nothing, losing the "in space" reference the grid
+ *  exists to provide. This floor keeps a minimum amount of surrounding grid
+ *  visible even for a tiny or tightly-clustered inventory. */
+export const MIN_FIT_RADIUS = VIEW_RADIUS * 0.35
+
+/** Headroom past the fitted radius, so the farthest point (and the grid
+ *  around it) isn't sitting exactly on the frustum edge. */
+export const FIT_PADDING = 1.3
+
 // ---------------------------------------------------------------------------
 // Pure logic
 // ---------------------------------------------------------------------------
@@ -172,6 +193,97 @@ export function itemOpacity(
   return passesTag && passesFill ? FULL_OPACITY : DIM_OPACITY
 }
 
+/** Each point's k nearest neighbours in the *already-projected* 3D space —
+ *  not a fresh embedding-distance computation. `placed` is exactly what the
+ *  map already shows, so a line drawn from it is honest about what "nearest"
+ *  means here: nearest on screen, which is what the user can actually judge.
+ *
+ *  k=2: enough for a resting cloud of ~23 items to read as connected
+ *  clusters rather than isolated dots, without becoming a hairball once the
+ *  inventory grows toward the 100-300 item target (OVERHAUL_PLAN) — at k=2
+ *  every point gets at least a little structure, and the total edge count
+ *  stays close to n rather than exploding with k.
+ *
+ *  Pairs are deduped: if i's nearest neighbour is j, and j's nearest is also
+ *  i, that is one edge, not two drawn on top of each other (which would read
+ *  as a brighter, misleadingly "stronger" link).
+ */
+export const STRUCTURE_LINK_K = 2
+
+export function nearestNeighbourLinks(
+  placed: readonly (readonly [number, number, number])[],
+  k: number = STRUCTURE_LINK_K,
+): [number, number][] {
+  const n = placed.length
+  const seen = new Set<string>()
+  const pairs: [number, number][] = []
+
+  for (let i = 0; i < n; i++) {
+    const distances: { j: number; sq: number }[] = []
+    for (let j = 0; j < n; j++) {
+      if (i === j) continue
+      const dx = placed[i][0] - placed[j][0]
+      const dy = placed[i][1] - placed[j][1]
+      const dz = placed[i][2] - placed[j][2]
+      distances.push({ j, sq: dx * dx + dy * dy + dz * dz })
+    }
+    distances.sort((a, b) => a.sq - b.sq)
+    for (const { j } of distances.slice(0, k)) {
+      const [a, b] = i < j ? [i, j] : [j, i]
+      const key = `${a}-${b}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      pairs.push([a, b])
+    }
+  }
+  return pairs
+}
+
+/** Camera distance that frames a set of already-projected points so they
+ *  fill a comfortable majority of the viewport, rather than floating in a
+ *  mostly-empty frame — a fixed `VIEW_RADIUS * 3` distance sized for the
+ *  worst case (a full 300-item inventory spanning the whole normalized
+ *  volume) leaves a small, sparse, or lopsided inventory occupying a small
+ *  fraction of a mostly-black canvas.
+ *
+ *  Fits the X/Y footprint — the screen-plane extent as seen from the default
+ *  camera angle (looking down -Z) — not a Z-inclusive bounding sphere. That
+ *  distinction matters in practice: computeNormalization guarantees the
+ *  *single widest axis* reaches VIEW_RADIUS, but which axis that is (X, Y,
+ *  or the depth axis Z) is an accident of the PCA/UMAP fit, not something
+ *  the view should pay for. A sphere-radius fit backs the camera off to
+ *  contain whichever axis is widest even when it's Z, which barely changes
+ *  anything (Z was never using screen space to begin with) and reproduces
+ *  the original empty-frame problem. Fitting X/Y only means the frame is
+ *  sized to what's actually visible at rest. The tradeoff: if the user then
+ *  orbits the camera to expose the Z extent side-on, a point can end up
+ *  outside the frustum — acceptable, since OrbitControls' scroll-to-zoom is
+ *  always available to back off further, and that's a user-initiated
+ *  action rather than the resting state looking broken.
+ *
+ *  `aspect` (canvas width / height) still matters, now per-axis: a wide
+ *  landscape canvas has more horizontal FOV at a given distance, so the same
+ *  X extent needs *less* distance to fit than it would on a square canvas.
+ */
+export function fitCameraDistance(
+  points: readonly (readonly [number, number, number])[],
+  aspect: number,
+  fovDegrees: number = CAMERA_FOV_DEGREES,
+  padding: number = FIT_PADDING,
+): number {
+  let maxX = MIN_FIT_RADIUS
+  let maxY = MIN_FIT_RADIUS
+  for (const [x, y] of points) {
+    if (Math.abs(x) > maxX) maxX = Math.abs(x)
+    if (Math.abs(y) > maxY) maxY = Math.abs(y)
+  }
+  const halfFovY = (fovDegrees * Math.PI) / 360
+  const halfFovX = Math.atan(Math.tan(halfFovY) * aspect)
+  const distanceForY = (maxY * padding) / Math.tan(halfFovY)
+  const distanceForX = (maxX * padding) / Math.tan(halfFovX)
+  return Math.max(distanceForY, distanceForX)
+}
+
 /** Reads a design token. Throws rather than falling back, because a silent
  *  fallback here is a hardcoded colour by another name. */
 export function resolveToken(source: TokenSource, name: string): string {
@@ -212,11 +324,33 @@ export interface SceneHandle {
   dispose(): void
 }
 
-const POINT_SIZE = 7
+/** World-space radius of an item sphere. Small enough to render cheaply at
+ *  300 instances, large enough to hold a visible highlight/shadow once lit.
+ *  Deliberately *not* held to a constant screen size — see the points-mesh
+ *  comment below for why losing that constant-size behaviour is the point. */
+const POINT_RADIUS = 0.16
+// Low segment counts: at ~0.16 world units a sphere renders a handful of
+// pixels, so paying for a smooth 32x16 mesh per instance buys nothing visible
+// and only costs fill rate once the inventory grows toward 300 items.
+const SPHERE_WIDTH_SEGMENTS = 10
+const SPHERE_HEIGHT_SEGMENTS = 8
 const MARKER_RADIUS = 0.55
 const NEIGHBOUR_LINE_OPACITY = 0.35
+/** Ambient structural links (nearest-neighbour-in-projected-space) sit well
+ *  below the query lines' opacity — they're texture, not signal. See
+ *  `nearestNeighbourLinks` for why k=2. */
+const STRUCTURE_LINE_OPACITY = 0.18
 const CAMERA_EASE = 0.06
+/** Was the Points raycaster's screen-space pick tolerance; now the radius of
+ *  an invisible, larger-than-visible pick sphere per instance (see the
+ *  picking section below). Same intent — "a click near a small dot should
+ *  still hit it" — carried over to the new geometry instead of dropped. */
 const PICK_THRESHOLD = 0.4
+/** Floor grid sized to VIEW_RADIUS, so it always contains the point cloud
+ *  regardless of inventory size (see computeNormalization — everything is
+ *  fit into a sphere of this radius). */
+const GRID_DIVISIONS = 10
+const GRID_OPACITY = 0.25
 
 function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -241,7 +375,9 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   const scene = new THREE.Scene()
   scene.background = bg
 
-  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 1000)
+  const camera = new THREE.PerspectiveCamera(CAMERA_FOV_DEGREES, 1, 0.1, 1000)
+  // A placeholder distance until the first setItems call fits it to the
+  // actual data (see refitCamera below) — canvas has no real aspect yet.
   camera.position.set(0, 0, VIEW_RADIUS * 3)
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
@@ -251,18 +387,99 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   controls.enableDamping = true
   controls.dampingFactor = 0.08
 
-  // --- points ---------------------------------------------------------------
-  const pointsGeometry = new THREE.BufferGeometry()
-  const pointsMaterial = new THREE.PointsMaterial({
-    size: POINT_SIZE,
-    // Constant screen-space size: a point is an item, and an item does not
-    // become less of one by being further from the camera.
-    sizeAttenuation: false,
-    vertexColors: true,
+  // --- lighting ---------------------------------------------------------------
+  // PointsMaterial never shaded, which is why every dot used to read as a flat
+  // 2D disc regardless of camera angle. A lit material needs light: a soft
+  // hemisphere fill so nothing is ever fully black, plus one directional key
+  // light off-axis so each sphere actually shows a highlight and a shadowed
+  // side. Both omit an explicit colour argument — three.js defaults an
+  // omitted light colour to white, which sidesteps inventing a colour that
+  // isn't a design token; white illumination isn't a themed surface, it's the
+  // instrument's light source.
+  scene.add(new THREE.HemisphereLight(undefined, undefined, 0.65))
+  const keyLight = new THREE.DirectionalLight(undefined, 0.9)
+  keyLight.position.set(0.6, 1, 0.8)
+  scene.add(keyLight)
+
+  // --- points -----------------------------------------------------------------
+  // THREE.Points + PointsMaterial(sizeAttenuation:false) is what made dots
+  // read as flat: constant screen size regardless of depth, and no shading
+  // model at all. Real geometry fixes both — an InstancedMesh of small,
+  // lit spheres. Size is intentionally *not* held constant on screen anymore:
+  // letting perspective foreshorten distant points is part of what reads as
+  // "in space" rather than "printed on the glass in front of the camera."
+  const sphereGeometry = new THREE.SphereGeometry(
+    POINT_RADIUS,
+    SPHERE_WIDTH_SEGMENTS,
+    SPHERE_HEIGHT_SEGMENTS,
+  )
+  // vertexColors is deliberately left false: that flag gates the *per-vertex*
+  // "color" geometry attribute (USE_COLOR), which SphereGeometry doesn't have
+  // — enabling it here made three.js multiply diffuse by an unbound
+  // attribute, which WebGL defaults to (0,0,0,1), zeroing every sphere to
+  // black regardless of the light rig. Per-*instance* colour (InstancedMesh
+  // + setColorAt) is a separate mechanism (USE_INSTANCING_COLOR) that three.js
+  // enables automatically once `instanceColor` exists, with no material flag
+  // needed at all.
+  const pointsMaterial = new THREE.MeshStandardMaterial({
+    roughness: 0.6,
+    metalness: 0.05,
   })
-  const points = new THREE.Points(pointsGeometry, pointsMaterial)
-  points.frustumCulled = false
-  scene.add(points)
+  // A second, invisible mesh with a larger radius purely for raycasting (see
+  // itemAtPointer) — small spheres are hard to click precisely, and
+  // InstancedMesh raycasting has no equivalent of Points' threshold param.
+  // `visible = false` skips it in the render pass but three.js still raycasts
+  // it and still updates its matrixWorld every frame as a scene member.
+  const pickGeometry = new THREE.SphereGeometry(PICK_THRESHOLD, 6, 4)
+  const pickMaterial = new THREE.MeshBasicMaterial()
+  let pointsMesh: THREE.InstancedMesh | null = null
+  let pickMesh: THREE.InstancedMesh | null = null
+
+  // --- spatial reference frame --------------------------------------------
+  // A floor grid rather than a full wireframe cube: it still gives the eye a
+  // horizon and a depth/rotation reference (the whole ask — "the box isn't
+  // really working"), but a cube's four vertical edges plus top face compete
+  // with the point cloud from most orbit angles. A floor alone stays out of
+  // the way while still reading as "this cloud sits in a space," which is
+  // the actual job. Sized to 2*VIEW_RADIUS so it always contains the point
+  // cloud (see computeNormalization) regardless of inventory size.
+  //
+  // GridHelper bakes its colour into per-vertex geometry attributes rather
+  // than a material.color uniform, so re-theming it (light/dark) means
+  // rebuilding it rather than mutating a colour in place — hence a
+  // function instead of a one-off const, called once now and again from
+  // setItems whenever the theme may have changed.
+  let grid: THREE.GridHelper | null = null
+  function rebuildGrid(source: TokenSource) {
+    if (grid) {
+      scene.remove(grid)
+      grid.geometry.dispose()
+      ;(grid.material as THREE.Material).dispose()
+    }
+    const gridColor = new THREE.Color(resolveToken(source, "--line"))
+    grid = new THREE.GridHelper(VIEW_RADIUS * 2, GRID_DIVISIONS, gridColor, gridColor)
+    grid.position.y = -VIEW_RADIUS
+    const material = grid.material as THREE.Material
+    material.transparent = true
+    material.opacity = GRID_OPACITY
+    scene.add(grid)
+  }
+  rebuildGrid(styles)
+
+  // --- structural connections (resting-state, always on) ---------------------
+  // Nearest-neighbour-in-projected-space lines — see nearestNeighbourLinks for
+  // why k=2. Deliberately a separate LineSegments from the query's neighbour
+  // lines below: different geometry, different material, dimmer opacity, and
+  // never --query (that colour is reserved for the query alone).
+  const structureGeometry = new THREE.BufferGeometry()
+  const structureMaterial = new THREE.LineBasicMaterial({
+    vertexColors: true,
+    transparent: true,
+    opacity: STRUCTURE_LINE_OPACITY,
+  })
+  const structureLines = new THREE.LineSegments(structureGeometry, structureMaterial)
+  structureLines.frustumCulled = false
+  scene.add(structureLines)
 
   // --- query marker ---------------------------------------------------------
   // An octahedron, not a point. The query is a question, not a thing you own;
@@ -293,7 +510,6 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   let cameraTarget: THREE.Vector3 | null = null
 
   const raycaster = new THREE.Raycaster()
-  raycaster.params.Points.threshold = PICK_THRESHOLD
   const pointer = new THREE.Vector2()
   let pointerInside = false
   let hovered: ProjectorItem | null = null
@@ -315,6 +531,31 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
     linesGeometry.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3))
     linesGeometry.computeBoundingSphere()
     lines.visible = verts.length > 0
+  }
+
+  // Tracks the point set the camera was last fitted to, as a cheap
+  // fingerprint (count + coordinate sum) rather than a deep comparison.
+  // Filtering by tag or toggling colorMode calls setItems with the *same*
+  // positions, and refitting on every one of those would yank the camera
+  // back from wherever the user last orbited/zoomed it — jarring, and not
+  // what the fit is for. It should re-run when the actual dataset changes:
+  // first load, or a search swapping in a different result set.
+  let lastFitSignature = ""
+
+  function refitCamera() {
+    let signature = String(placed.length)
+    for (const p of placed) signature += `:${(p[0] + p[1] + p[2]).toFixed(3)}`
+    if (signature === lastFitSignature) return
+    lastFitSignature = signature
+
+    const distance = fitCameraDistance(placed, camera.aspect)
+    // Preserve whatever direction the user (or the default) has the camera
+    // orbited to — this changes *how far back* the camera sits, not where
+    // it's looking from.
+    const direction = camera.position.clone().sub(controls.target)
+    if (direction.lengthSq() < 1e-6) direction.set(0, 0, 1)
+    direction.setLength(distance)
+    camera.position.copy(controls.target).add(direction)
   }
 
   function positionMarker() {
@@ -351,17 +592,40 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
     const queryNow = new THREE.Color(resolveToken(themeStyles, QUERY_TOKEN))
     markerMaterial.color = queryNow
     linesMaterial.color = queryNow
+    const lineNow = new THREE.Color(resolveToken(themeStyles, "--line"))
+    rebuildGrid(themeStyles)
 
     norm = computeNormalization(items.map((i) => i.xyz))
     placed = items.map((i) => applyNormalization(i.xyz, norm))
+    refitCamera()
+
+    // InstancedMesh's instance count is fixed at construction, so a change in
+    // item count means a new mesh. Cheap at the 23-300 item scale this view
+    // targets — rebuilding on every setItems call keeps this function simple
+    // rather than tracking capacity separately from length.
+    if (pointsMesh) scene.remove(pointsMesh)
+    if (pickMesh) scene.remove(pickMesh)
+    pointsMesh = items.length > 0 ? new THREE.InstancedMesh(sphereGeometry, pointsMaterial, items.length) : null
+    pickMesh = items.length > 0 ? new THREE.InstancedMesh(pickGeometry, pickMaterial, items.length) : null
+    if (pointsMesh) {
+      pointsMesh.frustumCulled = false
+      scene.add(pointsMesh)
+    }
+    if (pickMesh) {
+      pickMesh.visible = false
+      pickMesh.frustumCulled = false
+      scene.add(pickMesh)
+    }
 
     const boxes = boxIdsOf(items)
     const cache = new Map<string, THREE.Color>()
-    const positions = new Float32Array(items.length * 3)
-    const colors = new Float32Array(items.length * 3)
+    const matrix = new THREE.Matrix4()
+    const opacities: number[] = new Array(items.length)
 
     items.forEach((item, i) => {
-      positions.set(placed[i], i * 3)
+      matrix.setPosition(placed[i][0], placed[i][1], placed[i][2])
+      pointsMesh?.setMatrixAt(i, matrix)
+      pickMesh?.setMatrixAt(i, matrix)
 
       const token = colorTokenFor(item, colorMode, boxes)
       let base = cache.get(token)
@@ -369,16 +633,46 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
         base = new THREE.Color(resolveToken(themeStyles, token))
         cache.set(token, base)
       }
-      const shown = dimToward(base, bgColor, itemOpacity(item, activeTag, searchActive))
-      colors.set([shown.r, shown.g, shown.b], i * 3)
+      const opacity = itemOpacity(item, activeTag, searchActive)
+      opacities[i] = opacity
+      const shown = dimToward(base, bgColor, opacity)
+      pointsMesh?.setColorAt(i, shown)
     })
 
-    pointsGeometry.setAttribute("position", new THREE.BufferAttribute(positions, 3))
-    pointsGeometry.setAttribute("color", new THREE.BufferAttribute(colors, 3))
-    pointsGeometry.computeBoundingSphere()
+    if (pointsMesh) {
+      pointsMesh.instanceMatrix.needsUpdate = true
+      if (pointsMesh.instanceColor) pointsMesh.instanceColor.needsUpdate = true
+    }
+    if (pickMesh) pickMesh.instanceMatrix.needsUpdate = true
 
+    rebuildStructureLines(lineNow, bgColor, opacities)
     positionMarker()
     rebuildLines()
+  }
+
+  /** Nearest-neighbour-in-projected-space connections, always on — the
+   *  resting-state structure the user asked for ("connections to the
+   *  projector and everything"), as opposed to `rebuildLines` below which
+   *  only exists once a search is active. Each edge is dimmed by its
+   *  dimmer endpoint's opacity, via the same dimToward/itemOpacity math the
+   *  points themselves use, so a filtered-out point's links fade with it
+   *  instead of staying bright and pointing at nothing. */
+  function rebuildStructureLines(lineColor: THREE.Color, bgColor: THREE.Color, opacities: number[]) {
+    const pairs = nearestNeighbourLinks(placed)
+    const verts: number[] = []
+    const cols: number[] = []
+    for (const [a, b] of pairs) {
+      const edgeOpacity = Math.min(opacities[a], opacities[b])
+      const shown = dimToward(lineColor, bgColor, edgeOpacity)
+      verts.push(placed[a][0], placed[a][1], placed[a][2])
+      verts.push(placed[b][0], placed[b][1], placed[b][2])
+      cols.push(shown.r, shown.g, shown.b)
+      cols.push(shown.r, shown.g, shown.b)
+    }
+    structureGeometry.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3))
+    structureGeometry.setAttribute("color", new THREE.Float32BufferAttribute(cols, 3))
+    structureGeometry.computeBoundingSphere()
+    structureLines.visible = verts.length > 0
   }
 
   function setQuery(
@@ -393,11 +687,15 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
 
   // --- picking --------------------------------------------------------------
   function itemAtPointer(): ProjectorItem | null {
-    if (!pointerInside || current.length === 0) return null
+    if (!pointerInside || current.length === 0 || !pickMesh) return null
     raycaster.setFromCamera(pointer, camera)
-    const hits = raycaster.intersectObject(points, false)
-    const index = hits[0]?.index
-    return index === undefined ? null : (current[index] ?? null)
+    // Raycast the invisible, larger pick mesh rather than the visible one —
+    // see its construction above for why. InstancedMesh hits carry an
+    // instanceId (there's one shared geometry, many instances) rather than
+    // the vertex `index` a Points hit gave.
+    const hits = raycaster.intersectObject(pickMesh, false)
+    const instanceId = hits[0]?.instanceId
+    return instanceId === undefined ? null : (current[instanceId] ?? null)
   }
 
   function updatePointer(event: PointerEvent) {
@@ -478,8 +776,16 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
     canvas.removeEventListener("pointerleave", onPointerLeave)
     canvas.removeEventListener("click", onClick as EventListener)
     controls.dispose()
-    pointsGeometry.dispose()
+    sphereGeometry.dispose()
     pointsMaterial.dispose()
+    pickGeometry.dispose()
+    pickMaterial.dispose()
+    if (grid) {
+      grid.geometry.dispose()
+      ;(grid.material as THREE.Material).dispose()
+    }
+    structureGeometry.dispose()
+    structureMaterial.dispose()
     markerGeometry.dispose()
     markerMaterial.dispose()
     linesGeometry.dispose()

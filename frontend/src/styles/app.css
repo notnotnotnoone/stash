@@ -79,4 +79,19 @@ body,
   overflow-y: auto;
   overscroll-behavior: contain;
   background: var(--bg);
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+.app-footer::-webkit-scrollbar {
+  width: 8px;
+}
+
+.app-footer::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.app-footer::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: var(--r-sm);
 }

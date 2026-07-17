@@ -20,12 +20,18 @@
   text-transform: lowercase;
 }
 
+/* Wraps rather than scrolling: a scrollable row of tags truncates itself out
+ * of view and reads as broken (the "wonky sorting" complaint was really this
+ * — the alphabetical order was fine, but a cramped single-row scroller made
+ * it look disordered). At the tag counts this view actually sees, a
+ * multi-line wrap always shows the whole list at a glance, which a scroller
+ * fundamentally cannot. */
 .colorby-tags {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--gap-1);
-  overflow-x: auto;
-  max-width: 36ch;
+  max-width: 48ch;
 }
 
 .colorby-tag {
