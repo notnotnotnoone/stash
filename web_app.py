@@ -8,6 +8,7 @@ yes.
 """
 
 import json
+import logging
 import struct
 import time
 from collections import defaultdict
@@ -26,6 +27,9 @@ from stash.config import get as cfg
 from stash.clustering import cluster_items
 from stash.projection import project_items, project_query
 from flexrouter import FlexRouter
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("stash.web_app")
 
 app = FastAPI(title="Stash")
 
@@ -478,6 +482,7 @@ def search(body: SearchRequest) -> JSONResponse:
             "pipeline": pipeline,
             "prompt_sent": "",
             "location_photo": None,
+            "error": None,
         })
 
     prompt_sent = _build_user_message(query, filled)
@@ -486,12 +491,15 @@ def search(body: SearchRequest) -> JSONResponse:
 
     t0 = time.perf_counter()
     reached_model = True
+    error_detail = None
     try:
         response = router.generate(messages=[system_msg, user_msg], tier="default")
         answer = response["choices"][0]["message"]["content"]
         model_detail = response.get("model", "unknown") if isinstance(response, dict) else "unknown"
     except Exception as exc:
         reached_model = False
+        logger.exception("router.generate failed for query %r", query)
+        error_detail = f"{type(exc).__name__}: {exc}"
         # Every provider failed. Answer neither yes nor no.
         #
         # This used to fall back to "Found: {filled[0]}" — the nearest candidate by
@@ -509,7 +517,7 @@ def search(body: SearchRequest) -> JSONResponse:
             "I can't answer that right now — the reasoning model is unreachable. "
             "I won't guess from search distance alone."
         )
-        model_detail = f"unreachable — {type(exc).__name__}"
+        model_detail = f"unreachable — {error_detail}"
     pipeline.append({"stage": "reason", "ms": _elapsed_ms(t0), "detail": model_detail})
 
     # The location photo is the UI's "here it is" — the whole payoff of a yes. It rides along
@@ -530,6 +538,7 @@ def search(body: SearchRequest) -> JSONResponse:
         "pipeline": pipeline,
         "prompt_sent": prompt_sent,
         "location_photo": location_photo,
+        "error": error_detail,
     })
 
 

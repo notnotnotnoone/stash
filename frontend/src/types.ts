@@ -63,6 +63,9 @@ export interface SearchResponse {
   /** The exact user message sent to the model. Shown in the inspector. */
   prompt_sent: string;
   location_photo: string | null;
+  /** Full exception detail when every provider in the tier failed, e.g.
+   *  "RouterBusy: All retries exhausted for tier 'default'". Null on success. */
+  error: string | null;
 }
 
 export type ProjectionMethod = "pca" | "umap";

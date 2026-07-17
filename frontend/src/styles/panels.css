@@ -333,6 +333,29 @@
   text-transform: lowercase;
 }
 
+.inspector-section-title-error {
+  color: var(--warn);
+}
+
+.inspector-error {
+  margin: 0;
+  max-height: 30vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--gap-3);
+  background: var(--panel-2);
+  border: 1px solid var(--warn);
+  border-radius: var(--r-sm);
+  font-family: var(--mono);
+  font-size: var(--t-sm);
+  line-height: 1.5;
+  color: var(--txt);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) var(--panel-2);
+}
+
 .inspector-empty {
   margin: 0;
   font-size: var(--t-base);

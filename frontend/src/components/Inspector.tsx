@@ -10,6 +10,10 @@ interface InspectorProps {
   item: Item | null;
   promptSent: string | null;
   projection: ProjectionMeta | null;
+  /** Full exception detail from the last failed reasoning call, e.g.
+   *  "RouterBusy: All retries exhausted for tier 'default'". Null when the
+   *  last call succeeded or no search has run yet. */
+  error: string | null;
   open: boolean;
   onToggle: () => void;
 }
@@ -100,6 +104,7 @@ export function Inspector({
   item,
   promptSent,
   projection,
+  error,
   open,
   onToggle,
 }: InspectorProps) {
@@ -121,6 +126,20 @@ export function Inspector({
 
       {open && (
         <div className="inspector-body" id="inspector-body">
+          {error && (
+            <div>
+              <h2 className="inspector-section-title inspector-section-title-error">
+                reasoning error
+              </h2>
+              {/* Verbatim exception detail from the failed router.generate call —
+                  which providers were tried and why they all failed, not just a
+                  generic "unreachable" message. */}
+              <pre className="inspector-error panel-focusable" tabIndex={0}>
+                {error}
+              </pre>
+            </div>
+          )}
+
           <div>
             <h2 className="inspector-section-title">selected item</h2>
             <SelectedItem item={item} />

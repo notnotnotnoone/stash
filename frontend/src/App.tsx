@@ -196,6 +196,7 @@ export function App() {
           item={selectedItem}
           promptSent={searchResponse?.prompt_sent ?? null}
           projection={projection}
+          error={searchResponse?.error ?? null}
           open={inspectorOpen}
           onToggle={() => setInspectorOpen((open) => !open)}
         />
