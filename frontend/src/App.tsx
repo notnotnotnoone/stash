@@ -169,12 +169,29 @@ export function App() {
       </main>
 
       <footer className="app-footer">
-        <DivergencePanel
-          geometryNearest={searchResponse?.geometry_nearest ?? null}
-          answer={searchResponse?.answer ?? ""}
-          loading={loading}
-        />
-        <PipelineStrip steps={searchResponse?.pipeline ?? []} loading={loading} />
+        {/* DivergencePanel and PipelineStrip are scaffolding for a search that
+            has happened — at rest (no query ever run) they have nothing to
+            report and rendering them anyway reads as broken UI ("answer by
+            reasoning →" with nothing after the arrow). Mount them the moment
+            a search is INITIATED (loading true), not only once the response
+            lands: hitting search is the user's signal that they want to see
+            the pipeline work, and the existing pending/placeholder logic in
+            both components already knows how to show that in-flight state.
+            Waiting for searchResponse would mean staring at nothing for
+            however long the request takes, which fights the whole point of
+            showing progressive, real-measured work. Once mounted, a panel
+            stays mounted for the rest of the session (searchResponse persists
+            after loading ends) — nothing here un-mounts on a later idle tick. */}
+        {(loading || searchResponse) && (
+          <DivergencePanel
+            geometryNearest={searchResponse?.geometry_nearest ?? null}
+            answer={searchResponse?.answer ?? ""}
+            loading={loading}
+          />
+        )}
+        {(loading || searchResponse) && (
+          <PipelineStrip steps={searchResponse?.pipeline ?? []} loading={loading} />
+        )}
         <Inspector
           item={selectedItem}
           promptSent={searchResponse?.prompt_sent ?? null}
