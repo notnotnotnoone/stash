@@ -1,0 +1,220 @@
+import { describe, expect, it } from "vitest"
+
+import {
+  BOX_TOKENS,
+  DIM_OPACITY,
+  FULL_OPACITY,
+  UNCLUSTERED_TOKEN,
+  VIEW_RADIUS,
+  applyNormalization,
+  boxIdsOf,
+  clusterColorToken,
+  colorTokenFor,
+  computeNormalization,
+  hoverLabel,
+  itemHasTag,
+  itemOpacity,
+  resolveToken,
+  type ProjectorItem,
+} from "@/lib/scene"
+
+/** A minimal ProjectorItem. Only the fields under test are interesting; the
+ *  rest exist because `Item` (types.ts) requires them. */
+function item(over: Partial<ProjectorItem> = {}): ProjectorItem {
+  return {
+    id: 1,
+    name: "thing",
+    box_id: "ATTIC-01",
+    location: "attic",
+    tags: [],
+    attributes: [],
+    xyz: [0, 0, 0],
+    cluster: 1,
+    ...over,
+  }
+}
+
+describe("computeNormalization", () => {
+  it("centres on the centroid", () => {
+    const norm = computeNormalization([
+      [0, 0, 0],
+      [10, 20, 30],
+    ])
+    expect(norm.center).toEqual([5, 10, 15])
+  })
+
+  it("scales the widest axis to fill VIEW_RADIUS", () => {
+    // Centred, this spans -10..10 on x. Max extent 10 -> scale of VIEW_RADIUS/10.
+    const norm = computeNormalization([
+      [-10, 0, 0],
+      [10, 0, 0],
+    ])
+    const [a] = [applyNormalization([10, 0, 0], norm)]
+    expect(a[0]).toBeCloseTo(VIEW_RADIUS)
+  })
+
+  it("scales uniformly, so relative distances survive the projection", () => {
+    // The whole point of the map is that distance means something. A per-axis
+    // fit would stretch a narrow axis to fill the box and silently lie.
+    const norm = computeNormalization([
+      [-10, 0, 0],
+      [10, 0, 0],
+      [0, -1, 0],
+      [0, 1, 0],
+    ])
+    const yTop = applyNormalization([0, 1, 0], norm)
+    // y spanned 1/10th of x, so it must still span 1/10th after scaling.
+    expect(yTop[1]).toBeCloseTo(VIEW_RADIUS / 10)
+  })
+
+  it("survives an empty inventory", () => {
+    const norm = computeNormalization([])
+    expect(norm.center).toEqual([0, 0, 0])
+    expect(norm.scale).toBe(1)
+  })
+
+  it("survives a single item without dividing by zero", () => {
+    const norm = computeNormalization([[3, 4, 5]])
+    expect(norm.scale).toBe(1)
+    expect(applyNormalization([3, 4, 5], norm)).toEqual([0, 0, 0])
+  })
+
+  it("survives every item landing on the same point", () => {
+    const norm = computeNormalization([
+      [2, 2, 2],
+      [2, 2, 2],
+    ])
+    const out = applyNormalization([2, 2, 2], norm)
+    expect(out.every(Number.isFinite)).toBe(true)
+    expect(out).toEqual([0, 0, 0])
+  })
+})
+
+describe("applyNormalization", () => {
+  it("places the query with the items' transform rather than refitting", () => {
+    // A query far outside the inventory's extent must land far outside the
+    // view volume. Refitting to include it would shift every item on screen
+    // and break the illusion of a stable map.
+    const norm = computeNormalization([
+      [-10, 0, 0],
+      [10, 0, 0],
+    ])
+    const far = applyNormalization([100, 0, 0], norm)
+    expect(far[0]).toBeGreaterThan(VIEW_RADIUS)
+  })
+})
+
+describe("colour assignment", () => {
+  const boxes = ["ATTIC-01", "ATTIC-02", "SHED-01"]
+
+  it("derives a stable, sorted box list regardless of item order", () => {
+    const a = boxIdsOf([item({ box_id: "SHED-01" }), item({ box_id: "ATTIC-01" })])
+    const b = boxIdsOf([item({ box_id: "ATTIC-01" }), item({ box_id: "SHED-01" })])
+    expect(a).toEqual(b)
+    expect(a).toEqual(["ATTIC-01", "SHED-01"])
+  })
+
+  it("assigns box tokens by sorted position", () => {
+    expect(colorTokenFor(item({ box_id: "ATTIC-01" }), "box", boxes)).toBe("--box-1")
+    expect(colorTokenFor(item({ box_id: "ATTIC-02" }), "box", boxes)).toBe("--box-2")
+    expect(colorTokenFor(item({ box_id: "SHED-01" }), "box", boxes)).toBe("--box-3")
+  })
+
+  it("cycles the palette once boxes outnumber it", () => {
+    const many = ["b1", "b2", "b3", "b4", "b5", "b6"]
+    expect(colorTokenFor(item({ box_id: "b6" }), "box", many)).toBe("--box-1")
+  })
+
+  it("colours by cluster in cluster mode, ignoring the box entirely", () => {
+    // The screws are in a tools box but land in the Christmas cluster. In
+    // cluster mode they must take the Christmas colour — that disagreement is
+    // the feature, not an artifact to smooth over.
+    const screws = item({ box_id: "ATTIC-02", cluster: 3 })
+    expect(colorTokenFor(screws, "cluster", boxes)).toBe("--box-3")
+    expect(colorTokenFor(screws, "box", boxes)).toBe("--box-2")
+  })
+
+  it("maps clusters from their 1-indexed labels and wraps", () => {
+    expect(clusterColorToken(1)).toBe("--box-1")
+    expect(clusterColorToken(5)).toBe("--box-5")
+    expect(clusterColorToken(6)).toBe("--box-1")
+  })
+
+  it("marks an unclustered item rather than guessing a colour", () => {
+    expect(clusterColorToken(null)).toBe(UNCLUSTERED_TOKEN)
+  })
+
+  it("never spends the query's reserved colour on an item", () => {
+    const tokens = [
+      ...BOX_TOKENS,
+      UNCLUSTERED_TOKEN,
+      clusterColorToken(1),
+      colorTokenFor(item(), "box", boxes),
+    ]
+    expect(tokens).not.toContain("--query")
+  })
+})
+
+describe("itemOpacity", () => {
+  const tagged = item({ tags: [{ tag: "camping", confidence: 0.9 }], in_fill: true })
+
+  it("shows everything at full opacity when nothing is filtering", () => {
+    expect(itemOpacity(tagged, null, false)).toBe(FULL_OPACITY)
+  })
+
+  it("dims items that lack the active tag", () => {
+    expect(itemOpacity(tagged, "camping", false)).toBe(FULL_OPACITY)
+    expect(itemOpacity(tagged, "tools", false)).toBe(DIM_OPACITY)
+  })
+
+  it("dims items that missed the token budget once a search is live", () => {
+    expect(itemOpacity(item({ in_fill: true }), null, true)).toBe(FULL_OPACITY)
+    expect(itemOpacity(item({ in_fill: false }), null, true)).toBe(DIM_OPACITY)
+  })
+
+  it("ignores in_fill when no search is live", () => {
+    // GET /items carries no in_fill at all; absence must not dim the map.
+    expect(itemOpacity(item({ in_fill: undefined }), null, false)).toBe(FULL_OPACITY)
+  })
+
+  it("requires an item to pass both filters, and dims only once", () => {
+    const missed = item({ tags: [{ tag: "camping", confidence: 0.9 }], in_fill: false })
+    expect(itemOpacity(missed, "camping", true)).toBe(DIM_OPACITY)
+  })
+})
+
+describe("itemHasTag", () => {
+  it("matches on tag name regardless of confidence", () => {
+    // Tags are never embedded, so CONFIDENCE_GATE has no say here.
+    const low = item({ tags: [{ tag: "damaged", confidence: 0.2 }] })
+    expect(itemHasTag(low, "damaged")).toBe(true)
+    expect(itemHasTag(low, "camping")).toBe(false)
+  })
+})
+
+describe("resolveToken", () => {
+  const source = { getPropertyValue: (n: string) => (n === "--box-1" ? " #4D9AFF " : "") }
+
+  it("reads a token's value from the stylesheet", () => {
+    expect(resolveToken(source, "--box-1")).toBe("#4D9AFF")
+  })
+
+  it("throws on a missing token rather than inventing a colour", () => {
+    expect(() => resolveToken(source, "--nope")).toThrow(/--nope/)
+  })
+})
+
+describe("hoverLabel", () => {
+  it("carries both the box and the cluster, so disagreement is readable", () => {
+    // Hovering the screws in cluster mode should show a Christmas-coloured
+    // point that admits it lives in a tools box.
+    const label = hoverLabel(item({ name: "box of assorted screws", box_id: "ATTIC-02", cluster: 3 }))
+    expect(label).toContain("box of assorted screws")
+    expect(label).toContain("ATTIC-02")
+    expect(label).toContain("3")
+  })
+
+  it("omits the cluster when there isn't one", () => {
+    expect(hoverLabel(item({ name: "tent", cluster: null }))).toBe("tent · ATTIC-01")
+  })
+})
