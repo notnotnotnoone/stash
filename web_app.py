@@ -473,22 +473,42 @@ def search(body: SearchRequest) -> JSONResponse:
     user_msg = {"role": "user", "content": prompt_sent}
 
     t0 = time.perf_counter()
+    reached_model = True
     try:
         response = router.generate(messages=[system_msg, user_msg], tier="default")
         answer = response["choices"][0]["message"]["content"]
         model_detail = response.get("model", "unknown") if isinstance(response, dict) else "unknown"
-    except Exception:
-        # Fallback: describe the nearest filled result as plain text.
-        top = filled[0]
-        answer = f"Found: {top['name']} in box {top['box_id']}, {top['location']}."
-        model_detail = "unknown"
+    except Exception as exc:
+        reached_model = False
+        # Every provider failed. Answer neither yes nor no.
+        #
+        # This used to fall back to "Found: {filled[0]}" — the nearest candidate by
+        # distance. That is precisely what this system exists not to do: distance cannot
+        # decide yes/no ("do I have a screwdriver?" puts a box of screws you don't own at
+        # 0.96, closer than the power bank you do own at 1.04), and it was the one path
+        # that answered without ever consulting SYSTEM_PROMPT.
+        #
+        # A bare NO would be dishonest in the other direction. The empty-fill branch above
+        # can say NO because nothing came close; here 130 candidates came close and nothing
+        # judged them. We have no verdict, so we report none. results[] and geometry_nearest
+        # still ride along — the UI can show what the geometry thought while making clear
+        # that nothing decided.
+        answer = (
+            "I can't answer that right now — the reasoning model is unreachable. "
+            "I won't guess from search distance alone."
+        )
+        model_detail = f"unreachable — {type(exc).__name__}"
     pipeline.append({"stage": "reason", "ms": _elapsed_ms(t0), "detail": model_detail})
 
-    top_filled = filled[0]
-    photo_path = top_filled.get("location_photo")
-    if photo_path and not Path(BASE_DIR / photo_path).exists():
-        photo_path = None
-    location_photo = photo_path or None
+    # The location photo is the UI's "here it is" — the whole payoff of a yes. It rides along
+    # only when something actually judged the candidates; with the model unreachable we have no
+    # find to point at, and a photo of the nearest box would assert one in pictures that the
+    # answer text just refused to assert in words.
+    location_photo = None
+    if reached_model:
+        photo_path = filled[0].get("location_photo")
+        if photo_path and Path(BASE_DIR / photo_path).exists():
+            location_photo = photo_path
 
     return JSONResponse({
         "answer": answer,

@@ -336,21 +336,6 @@ def test_geometry_nearest_is_true_min_distance_even_when_model_disagrees() -> No
     assert "no" in data["answer"].lower()
 
 
-def test_flexrouter_exception_falls_back_to_plain_string(client: TestClient) -> None:
-    """FlexRouter raising falls back to a plain-text answer instead of crashing."""
-    import web_app
-
-    with patch.object(web_app.router, "generate", side_effect=RuntimeError("provider down")):
-        resp = client.post("/search", json={"query": "power bank"})
-
-    assert resp.status_code == 200
-    data = resp.json()
-    assert isinstance(data["answer"], str)
-    assert len(data["answer"]) > 0
-    assert "power bank" in data["answer"]
-    assert len(data["results"]) > 0
-
-
 def test_response_contains_projector_fields(client: TestClient) -> None:
     """Response must contain query_xyz, pipeline, prompt_sent, and results[].in_fill."""
     resp = client.post("/search", json={"query": "power bank"})
@@ -487,6 +472,53 @@ def test_search_pipeline_project_stage_distinguishes_cache_hit_from_refit(
     stage2 = project_stage(resp2.json())
     assert stage1["detail"] == "refit pca, 2 items"
     assert stage2["detail"] == "cached, 2 items"
+
+
+def test_search_provider_failure_never_asserts_a_find_from_distance(client: TestClient) -> None:
+    """Every provider down -> /search must not answer with the nearest item by distance.
+
+    The fallback used to answer "Found: {nearest item}" on any router exception — a positive
+    find chosen purely by distance, with zero model judgment. That is the exact failure the
+    whole design exists to prevent: distance cannot decide yes/no (measured — a screwdriver
+    you do NOT own scores 0.96, closer than a power bank you DO own at 1.04), and this was the
+    one code path that never consulted the prompt forbidding it.
+
+    Nor may it assert NO. With the model unreachable nothing judged the candidates either way,
+    so claiming an absence would be asserting a verdict we never reached. The only honest
+    answer is that we can't answer. geometry_nearest and results[] still ride along, so the UI
+    can show what the geometry thought while being clear that nothing decided.
+    """
+    import web_app
+
+    with patch.object(
+        web_app.router, "generate", side_effect=RuntimeError("all providers down")
+    ):
+        resp = client.post("/search", json={"query": "do I have a screwdriver"})
+
+    # Supersedes the old test_flexrouter_exception_falls_back_to_plain_string, which asserted
+    # "power bank" in data["answer"] — i.e. it required the fallback to name the nearest item,
+    # pinning the bug in place. Its legitimate half (don't crash; candidates still ride along)
+    # is kept below.
+    assert resp.status_code == 200
+    data = resp.json()
+    assert isinstance(data["answer"], str) and data["answer"]
+    assert len(data["results"]) > 0
+
+    assert not data["answer"].startswith("Found:")
+    assert "unreachable" in data["answer"].lower()
+    for item in data["results"]:
+        assert item["name"] not in data["answer"]
+
+    # The pipeline strip must reveal the outage rather than reporting a bare "unknown".
+    reason = next(s for s in data["pipeline"] if s["stage"] == "reason")
+    assert "unreachable" in reason["detail"].lower()
+
+    # The geometry's opinion still survives for the divergence panel.
+    assert data["geometry_nearest"] is not None
+
+    # ...but no location photo. That's the UI's "here it is", and asserting a find in
+    # pictures would undo the refusal to assert one in words.
+    assert data["location_photo"] is None
 
 
 # --- v2 task 3b: GET /items -------------------------------------------------------------------
