@@ -20,6 +20,7 @@ export interface Attribute {
 export const CONFIDENCE_GATE = 0.8;
 
 export interface Item {
+  id: number;
   name: string;
   box_id: string;
   location: string;
@@ -40,7 +41,7 @@ export interface GeometryNearest {
   distance: number;
 }
 
-export type PipelineStage = "embed" | "fill" | "reason";
+export type PipelineStage = "embed" | "fill" | "project" | "reason";
 
 export interface PipelineStep {
   stage: PipelineStage;

@@ -135,6 +135,17 @@ def test_search_returns_full_payload(client: TestClient) -> None:
     assert data["results"][0]["name"] == "power bank"
 
 
+def test_search_results_carry_the_item_id(client: TestClient) -> None:
+    """results[] items include the real items.id so the frontend can join a /search
+    result back onto its point on the /items map — name alone is ambiguous (three
+    same-named "shirt" items in the demo seed)."""
+    resp = client.post("/search", json={"query": "do I have a power bank"})
+    assert resp.status_code == 200
+    data = resp.json()
+    ids = [r["id"] for r in data["results"]]
+    assert ids == [1, 2]
+
+
 def test_get_root_returns_200() -> None:
     """GET / returns 200 and serves index.html."""
     import web_app

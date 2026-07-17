@@ -326,6 +326,7 @@ def _blank_response(answer: str, pipeline: list[dict] | None = None) -> JSONResp
 def _serialize_results(all_items: list[dict], filled_ids: set, xyz_by_id: dict) -> list[dict]:
     return [
         {
+            "id": it["id"],
             "name": it["name"],
             "box_id": it["box_id"],
             "location": it["location"],
