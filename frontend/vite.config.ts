@@ -12,6 +12,7 @@ export default defineConfig({
   },
   server: {
     proxy: {
+      "/items": "http://127.0.0.1:47821",
       "/search": "http://127.0.0.1:47821",
       "/photos": "http://127.0.0.1:47821",
     },

@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import tiktoken
 from fastapi import FastAPI
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -350,12 +350,6 @@ class SearchRequest(BaseModel):
     query: str
 
 
-@app.get("/")
-def index() -> FileResponse:
-    """Serve the main HTML UI."""
-    return FileResponse("static/index.html")
-
-
 @app.get("/items")
 def get_items() -> JSONResponse:
     """The whole inventory, positioned in 3D — the projector's initial state."""
@@ -533,6 +527,16 @@ def search(body: SearchRequest) -> JSONResponse:
         "prompt_sent": prompt_sent,
         "location_photo": location_photo,
     })
+
+
+# The built frontend, mounted last. Starlette matches routes in registration order, so a
+# catch-all mount at "/" registered before /search, /items, /photos, /static would swallow
+# every one of them and the API would start returning the SPA's index.html instead of JSON
+# (see test_static_mount_does_not_shadow_api_routes). Guarded on .exists() so the backend
+# still boots — API-only — before a first `npm run build`.
+DIST = BASE_DIR / "frontend" / "dist"
+if DIST.exists():
+    app.mount("/", StaticFiles(directory=DIST, html=True), name="frontend")
 
 
 if __name__ == "__main__":

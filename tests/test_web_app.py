@@ -14,6 +14,7 @@ attribute the implementation never reads, which is how a test comes to assert no
 Letting patch.object raise on an unknown name is the point.
 """
 
+import importlib
 import time
 from unittest.mock import MagicMock, patch
 
@@ -146,15 +147,72 @@ def test_search_results_carry_the_item_id(client: TestClient) -> None:
     assert ids == [1, 2]
 
 
-def test_get_root_returns_200() -> None:
-    """GET / returns 200 and serves index.html."""
-    import web_app
+@pytest.fixture()
+def built_frontend():
+    """Simulates a completed `npm run build`: writes a marker index.html into the real
+    frontend/dist path web_app.py expects, reloads the module so its module-scope
+    `if DIST.exists(): app.mount(...)` guard re-evaluates and picks it up, and restores
+    whatever was there (nothing, or a real build) afterward.
 
-    with TestClient(web_app.app) as c:
+    Reloading is what actually exercises the guard — the mount only runs once, at import
+    time, so a test written against the already-imported module can never observe a
+    before/after of the DIST.exists() check without re-running the module body.
+    """
+    import web_app as web_app_module
+
+    dist_dir = web_app_module.BASE_DIR / "frontend" / "dist"
+    index_path = dist_dir / "index.html"
+
+    dir_created = not dist_dir.exists()
+    if dir_created:
+        dist_dir.mkdir(parents=True)
+
+    original_bytes = index_path.read_bytes() if index_path.exists() else None
+    index_path.write_text("<html><body>built frontend marker</body></html>")
+
+    try:
+        reloaded = importlib.reload(web_app_module)
+        yield reloaded
+    finally:
+        if original_bytes is not None:
+            index_path.write_bytes(original_bytes)
+        else:
+            index_path.unlink(missing_ok=True)
+        if dir_created:
+            try:
+                dist_dir.rmdir()
+            except OSError:
+                pass
+        # Reload once more so later tests in this file see the module in whatever state
+        # it was actually in before this fixture touched it (dist-less in a fresh clone,
+        # or a real build if one exists) rather than the temporary marker's leftovers.
+        importlib.reload(web_app_module)
+
+
+def test_get_root_serves_the_built_frontend_index(built_frontend) -> None:
+    """GET / returns 200 and the built frontend's index.html once frontend/dist exists."""
+    with TestClient(built_frontend.app) as c:
         resp = c.get("/")
 
     assert resp.status_code == 200
     assert "text/html" in resp.headers.get("content-type", "")
+
+
+def test_static_mount_does_not_shadow_api_routes(built_frontend) -> None:
+    """The built-frontend catch-all mount must be registered after /search, /items, /photos,
+    and /static, or Starlette matches it first and every route — including the JSON API —
+    falls through to the SPA's index.html. This is the literal 'mount it last' warning in
+    the brief, made into a regression test."""
+    with patch.object(built_frontend, "_all_items", return_value=[]):
+        with TestClient(built_frontend.app) as c:
+            items_resp = c.get("/items")
+            search_resp = c.post("/search", json={"query": "   "})
+
+    assert "application/json" in items_resp.headers.get("content-type", "")
+    assert items_resp.json() == {"items": [], "boxes": [], "tags": [], "projection": None}
+
+    assert "application/json" in search_resp.headers.get("content-type", "")
+    assert search_resp.json()["answer"] == "Please enter a question."
 
 
 def test_search_empty_query_returns_validation_message_no_llm_call() -> None:

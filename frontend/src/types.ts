@@ -71,3 +71,27 @@ export interface ProjectionMeta {
    *  the projection's honesty about that is a feature. */
   explained_variance: [number, number, number] | null;
 }
+
+/** One item as `GET /items` returns it — the whole inventory, positioned.
+ *  Distinct from `Item` (a `/search` result): no `distance`/`in_fill` since
+ *  there is no query yet, but a `cluster` label from stash/clustering.py.
+ *  `xyz` is null (not [0,0,0]) for an item with no embedding row, so the
+ *  frontend can skip plotting it instead of rendering a phantom point at the
+ *  projection's centre. */
+export interface ItemsItem {
+  id: number;
+  name: string;
+  box_id: string;
+  location: string;
+  tags: Tag[];
+  attributes: Attribute[];
+  xyz: [number, number, number] | null;
+  cluster: number | null;
+}
+
+export interface ItemsResponse {
+  items: ItemsItem[];
+  boxes: string[];
+  tags: string[];
+  projection: ProjectionMeta | null;
+}

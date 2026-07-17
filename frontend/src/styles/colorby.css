@@ -1,0 +1,89 @@
+/* ColorByPicker — the TF-Projector "Color by:" control.
+ *
+ * Every colour here is a var() from tokens.css — no literals.
+ */
+@import "./tokens.css";
+
+.colorby {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-3);
+  font-family: var(--sans);
+  min-width: 0;
+}
+
+.colorby-eyebrow {
+  flex: 0 0 auto;
+  font-size: var(--t-xs);
+  color: var(--txt-dim);
+  letter-spacing: 0.04em;
+  text-transform: lowercase;
+}
+
+.colorby-tags {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-1);
+  overflow-x: auto;
+  max-width: 36ch;
+}
+
+.colorby-tag {
+  flex: 0 0 auto;
+  padding: 2px var(--gap-2);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--txt-dim);
+  font-family: var(--sans);
+  font-size: var(--t-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.colorby-tag:hover {
+  color: var(--txt);
+}
+
+/* The active tag: this is what actually draws colour into the map — points
+ * carrying it stay lit, everything else dims (see Projector/itemOpacity). */
+.colorby-tag--active {
+  color: var(--txt-bright);
+  border-color: var(--txt);
+  background: var(--panel);
+}
+
+.colorby-mode {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  padding: 2px;
+}
+
+.colorby-mode-btn {
+  padding: 2px var(--gap-2);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--txt-dim);
+  font-family: var(--mono);
+  font-size: var(--t-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.colorby-mode-btn:hover {
+  color: var(--txt);
+}
+
+/* "cluster" is not a colour preference — it swaps the whole map onto
+ * emergent geometry, ignoring the user's own tags. The active state and the
+ * button's own label ("vs. your tags") are what keep that legible; nothing
+ * here borrows --warn or --miss, because disagreement between tags and
+ * geometry is the feature being shown, not an error. */
+.colorby-mode-btn--active {
+  background: var(--panel-2);
+  color: var(--txt-bright);
+}

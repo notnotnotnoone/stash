@@ -1,0 +1,82 @@
+/* App shell layout — top bar, projector, footer stack. Full viewport, no
+ * body scroll: the projector is the page, and the footer sizes to content
+ * without being able to squeeze the canvas out of existence.
+ *
+ * Every colour here is a var() from tokens.css — no literals.
+ */
+@import "./tokens.css";
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+.app-shell {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--txt);
+  font-family: var(--sans);
+  overflow: hidden;
+}
+
+.app-topbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--gap-4);
+  padding: var(--gap-2) var(--gap-4);
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.app-title {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: var(--t-lg);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--txt-bright);
+}
+
+.app-count {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: var(--t-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--txt-dim);
+}
+
+.app-search {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.app-error {
+  flex: 0 0 auto;
+  padding: var(--gap-2) var(--gap-4);
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  color: var(--miss);
+  font-family: var(--sans);
+  font-size: var(--t-sm);
+}
+
+.app-projector {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.app-footer {
+  flex: 0 0 auto;
+  display: grid;
+  gap: var(--gap-2);
+  padding: var(--gap-2) var(--gap-4) var(--gap-4);
+  max-height: 45vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--bg);
+}
