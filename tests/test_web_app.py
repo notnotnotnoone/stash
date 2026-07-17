@@ -147,6 +147,21 @@ def test_search_results_carry_the_item_id(client: TestClient) -> None:
     assert ids == [1, 2]
 
 
+def test_search_results_carry_the_cluster_field(client: TestClient) -> None:
+    """/search results must carry cluster, matching GET /items -- the colour-by-cluster
+    toggle must not go blank ("uncategorized") just because the user ran a search.
+
+    The client fixture's fake cluster_items cycles labels 1..k over ids [1, 2] (from the
+    mocked _all_item_vectors), so id 1 -> cluster 1, id 2 -> cluster 2 -- the same pairing
+    GET /items would report for the same fixture.
+    """
+    resp = client.post("/search", json={"query": "do I have a power bank"})
+    assert resp.status_code == 200
+    results_by_id = {r["id"]: r for r in resp.json()["results"]}
+    assert results_by_id[1]["cluster"] == 1
+    assert results_by_id[2]["cluster"] == 2
+
+
 @pytest.fixture()
 def built_frontend():
     """Simulates a completed `npm run build`: writes a marker index.html into the real

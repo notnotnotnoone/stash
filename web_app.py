@@ -323,7 +323,9 @@ def _blank_response(answer: str, pipeline: list[dict] | None = None) -> JSONResp
     })
 
 
-def _serialize_results(all_items: list[dict], filled_ids: set, xyz_by_id: dict) -> list[dict]:
+def _serialize_results(
+    all_items: list[dict], filled_ids: set, xyz_by_id: dict, cluster_by_id: dict
+) -> list[dict]:
     return [
         {
             "id": it["id"],
@@ -334,6 +336,7 @@ def _serialize_results(all_items: list[dict], filled_ids: set, xyz_by_id: dict) 
             "attributes": it.get("attributes") or [],
             "distance": it["distance"],
             "xyz": xyz_by_id.get(it["id"], [0.0, 0.0, 0.0]),
+            "cluster": cluster_by_id.get(it["id"]),
             "in_fill": it["id"] in filled_ids,
         }
         for it in all_items
@@ -460,8 +463,9 @@ def search(body: SearchRequest) -> JSONResponse:
     xyz_by_id = {
         item_id: [float(x) for x in pos] for item_id, pos in zip(proj["ids"], proj["positions"])
     }
+    cluster_by_id = dict(zip(proj["ids"], proj["clusters"]))
 
-    results = _serialize_results(all_items, filled_ids, xyz_by_id)
+    results = _serialize_results(all_items, filled_ids, xyz_by_id, cluster_by_id)
 
     if not filled:
         # Nothing survived the noise prefilter. NO, free and instant — no LLM call.

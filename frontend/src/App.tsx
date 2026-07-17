@@ -43,6 +43,7 @@ function toSelectedItem(item: ProjectorItem): Item {
     tags: item.tags,
     attributes: item.attributes,
     xyz: item.xyz,
+    cluster: item.cluster ?? null,
     distance: item.distance ?? 0,
     in_fill: item.in_fill ?? true,
   };

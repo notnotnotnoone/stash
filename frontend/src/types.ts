@@ -28,6 +28,10 @@ export interface Item {
   attributes: Attribute[];
   distance: number;
   xyz: [number, number, number];
+  /** Emergent cluster label from stash/clustering.py, matching ItemsItem.cluster --
+   *  present so colorMode: "cluster" stays accurate after a search, not just in
+   *  the pre-search GET /items resting state. */
+  cluster: number | null;
   /** Whether this item made the 4k-token budget cut and was sent to the model. */
   in_fill: boolean;
 }

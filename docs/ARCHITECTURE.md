@@ -752,6 +752,20 @@ used by earlier reviews still resolves.
    divergence panel. Note it asserts neither yes **nor** no: the empty-fill branch can say NO
    because nothing came close, but here candidates *did* come close and nothing judged them.
 
+10. ~~**`static/index.html` is still served at `/`.**~~ **Fixed (task 6, `bfe8158`).** Deleted.
+    `web_app.py` mounts the built `frontend/dist` at `/`, guarded on `.exists()` and registered
+    last — after `/search`, `/items`, `/photos`, `/static` — so the catch-all can never shadow an
+    API route. Proven with a test that mounted it early, watched `/items` 404 against the SPA
+    instead of returning JSON, then moved the mount to the end.
+12. ~~**`/search` results carried no `cluster`, unlike `GET /items`.**~~ **Fixed.** Flagged by the
+    task 6 implementer as a known gap (`colorMode: "cluster"` fell back to "uncategorized" for
+    anything on screen after a search) and confirmed by the whole-branch final review as the one
+    real functional gap on the branch. `_serialize_results` now takes a `cluster_by_id` map built
+    the same way `GET /items` already builds one — `dict(zip(proj["ids"], proj["clusters"]))` —
+    and `Item` in `types.ts` carries `cluster: number | null`. No frontend logic changed:
+    `App.tsx` already passed `searchResponse.results` straight through as `ProjectorItem[]`, so a
+    populated `cluster` just started arriving where `undefined` did before.
+
 **Outstanding — worth a look:**
 
 8. **`OVERHAUL_PLAN.md` says "20-item database"; `demo_seed.py` now seeds 23** (5+5+4+6+3). The 3b
@@ -760,8 +774,6 @@ used by earlier reviews still resolves.
    drift.
 9. **`demo_seed.py:292` prints `http://localhost:8000`; the app serves on `127.0.0.1:47821`**
    (`web_app.py:539`, matching the frontend dev proxy). Copy-paste dead end.
-10. **`static/index.html` is still served at `/`** — `OVERHAUL_PLAN.md` says it "is superseded and
-    should be deleted once the React app lands."
 11. **`@app.on_event("startup")` is deprecated** in current FastAPI in favour of `lifespan`. Works
     today, emits a `DeprecationWarning`.
 
