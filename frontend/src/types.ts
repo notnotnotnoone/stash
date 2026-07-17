@@ -1,6 +1,16 @@
-/** Mirrors the `/search` response pinned in .superpowers/sdd/v2-contract.md.
+/** Mirrors the `/chat` response pinned in .superpowers/sdd/v3-contract.md.
  *  Wave-2 components build against these. If the backend and these disagree,
  *  the contract file wins — report it, don't patch around it. */
+
+export type ChatRole = "user" | "assistant";
+
+/** One turn as POST /chat's request body carries it -- exactly {role, content},
+ *  no per-turn metadata. ChatTurn (lib/chat.ts) is the richer client-side
+ *  render model; turnsToMessages() strips it back down to this shape. */
+export interface ChatMessage {
+  role: ChatRole;
+  content: string;
+}
 
 export interface Tag {
   tag: string;
@@ -54,13 +64,14 @@ export interface PipelineStep {
   detail: string;
 }
 
-export interface SearchResponse {
+export interface ChatResponse {
   answer: string;
   query_xyz: [number, number, number];
   geometry_nearest: GeometryNearest | null;
   results: Item[];
   pipeline: PipelineStep[];
-  /** The exact user message sent to the model. Shown in the inspector. */
+  /** The exact content of the latest user message actually sent to the model
+   *  (candidate dump included). Shown in the inspector. */
   prompt_sent: string;
   location_photo: string | null;
   /** Full exception detail when every provider in the tier failed, e.g.

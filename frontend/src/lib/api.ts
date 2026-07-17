@@ -1,15 +1,15 @@
 /** Thin fetch wrappers for the two endpoints the frontend calls.
  *
- *  Vite proxies /items, /search, and /photos to the backend during `npm run
+ *  Vite proxies /items, /chat, and /photos to the backend during `npm run
  *  dev` (see vite.config.ts); in production these are same-origin, served by
  *  the same FastAPI process that serves the built frontend. Either way a
  *  relative path is correct.
  *
  *  Both throw on a non-2xx response — the caller (App.tsx) is responsible for
- *  catching and rendering the error; a search failure must never blank the
+ *  catching and rendering the error; a failed chat turn must never blank the
  *  map (see App.tsx).
  */
-import type { ItemsResponse, SearchResponse } from "@/types";
+import type { ChatMessage, ChatResponse, ItemsResponse } from "@/types";
 
 async function asJson<T>(resp: Response): Promise<T> {
   if (!resp.ok) {
@@ -23,11 +23,11 @@ export async function fetchItems(): Promise<ItemsResponse> {
   return asJson<ItemsResponse>(resp);
 }
 
-export async function search(query: string): Promise<SearchResponse> {
-  const resp = await fetch("/search", {
+export async function chat(messages: ChatMessage[]): Promise<ChatResponse> {
+  const resp = await fetch("/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query }),
+    body: JSON.stringify({ messages }),
   });
-  return asJson<SearchResponse>(resp);
+  return asJson<ChatResponse>(resp);
 }
