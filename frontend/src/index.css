@@ -1,27 +1,2 @@
 @import "tailwindcss";
 @import "./styles/tokens.css";
-
-/* Bridges GooeyInput's shadcn-convention utility classes (bg-foreground,
- * text-background, ring-border, ring-ring, ring-offset-background) to this
- * project's actual design system. GooeyInput was scaffolded assuming
- * shadcn's standard --foreground/--background/--border/--ring variables,
- * which tokens.css never defines (it uses --txt/--bg/--line instead) — so
- * those utilities silently resolved to nothing and the search button
- * rendered with zero background, zero text colour, zero ring: present in
- * the DOM and clickable, invisible on screen. No component code changed;
- * the bridge is the fix.
- *
- * bg-foreground/text-background inverts intentionally: --txt-bright is
- * light and --bg is near-black, so the pill renders light-filled with dark
- * text — a floating, high-contrast search bubble against the dark topbar,
- * the effect GooeyInput is built for. --query is deliberately reused for
- * the focus ring: it's the one colour tokens.css reserves for search, so
- * focusing the box borrows the query marker's colour before you've even
- * searched.
- */
-@theme {
-  --color-foreground: var(--txt-bright);
-  --color-background: var(--bg);
-  --color-border: var(--line);
-  --color-ring: var(--query);
-}

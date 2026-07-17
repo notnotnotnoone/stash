@@ -2,6 +2,8 @@
  * body scroll: the projector is the page, and the footer sizes to content
  * without being able to squeeze the canvas out of existence.
  *
+ * The topbar and footer panels are glass — translucent, blurred, floating
+ * over the projector's point cloud (see tokens.css's --glass-* tokens).
  * Every colour here is a var() from tokens.css — no literals.
  */
 @import "./tokens.css";
@@ -28,16 +30,21 @@ body,
   display: flex;
   align-items: center;
   gap: var(--gap-4);
-  padding: var(--gap-2) var(--gap-4);
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
+  padding: var(--gap-3) var(--gap-4);
+  background: var(--glass-fill-2);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  border-bottom: 1px solid var(--glass-edge);
+  box-shadow: 0 1px 0 rgba(255,255,255,0.6) inset, 0 8px 24px rgba(30,38,64,0.06);
+  position: relative;
+  z-index: 5;
 }
 
 .app-title {
   flex: 0 0 auto;
   font-family: var(--mono);
   font-size: var(--t-lg);
-  font-weight: 600;
+  font-weight: 700;
   letter-spacing: 0.08em;
   color: var(--txt-bright);
 }
@@ -48,11 +55,6 @@ body,
   font-size: var(--t-sm);
   font-variant-numeric: tabular-nums;
   color: var(--txt-dim);
-}
-
-.app-search {
-  flex: 0 0 auto;
-  margin-left: auto;
 }
 
 .app-error {
@@ -68,17 +70,24 @@ body,
 .app-projector {
   flex: 1 1 auto;
   min-height: 0;
+  background:
+    radial-gradient(ellipse 900px 560px at 46% 40%, rgba(47,125,224,0.10), transparent 60%),
+    radial-gradient(ellipse 700px 500px at 62% 60%, rgba(139,63,224,0.08), transparent 60%),
+    var(--bg-warm);
 }
 
 .app-footer {
   flex: 0 0 auto;
   display: grid;
-  gap: var(--gap-2);
-  padding: var(--gap-2) var(--gap-4) var(--gap-4);
-  max-height: 45vh;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: var(--gap-3);
+  padding: var(--gap-3) var(--gap-4) var(--gap-4);
+  max-height: 48vh;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  background: var(--bg);
+  position: relative;
+  z-index: 4;
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
 }

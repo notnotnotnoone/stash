@@ -1,65 +1,71 @@
-/* Stash v2 design tokens — the single source of truth for colour and type.
+/* Stash v3 design tokens — the single source of truth for colour, type, and glass material.
  *
  * Wave-2 agents build separate components against this file. Do not add
  * component-specific values here, and do not hardcode colours in components:
  * if you need a colour that isn't here, that's a signal to stop and ask.
  *
- * Register: technical instrument. This is an oscilloscope for your shed, not
- * a consumer app. Dark is the committed default — a projector reads as an
- * instrument on dark and as a diagram on light. Light is supported but is the
- * secondary world.
+ * Register: v3 moves the committed default from the dark "oscilloscope in a
+ * shed" instrument look to a light, liquid-glass shell — frosted white panels
+ * (topbar, chat panel, inspector) floating over the projector's point cloud,
+ * which now sits on a pale ground instead of near-black. No light/dark toggle
+ * exists; this is the one committed world, not a secondary alternate.
  */
 
 :root {
-  /* Ground — near-black, blue-biased. Chosen, not inherited from a grey ramp. */
-  --bg:         #0A0C11;
-  --panel:      #12151C;
-  --panel-2:    #171B24;
-  --line:       #252B38;
+  /* Ground — a pale, considered neutral (not pure white). --bg/--panel/--panel-2/--line
+   * reuse the exact values the pre-v3 dark theme used for its light alternate. */
+  --bg:         #F4F6FA;
+  --bg-warm:    #F8F5F1;
+  --panel:      #FFFFFF;
+  --panel-2:    #EDF0F6;
+  --line:       #D8DEE9;
 
   /* Text */
-  --txt:        #E6EAF2;
-  --txt-dim:    #7E89A0;
-  --txt-bright: #FFFFFF;
+  --txt:        #141922;
+  --txt-dim:    #5A6478;
+  --txt-bright: #000000;
 
   /* Box identity — points are coloured by box_id. Five boxes exist today;
-   * these cycle by index for any beyond that. */
-  --box-1:      #4D9AFF;
-  --box-2:      #2ED47A;
-  --box-3:      #F5A524;
-  --box-4:      #A855F7;
-  --box-5:      #06B6D4;
+   * these cycle by index for any beyond that. Re-saturated darker than the
+   * old dark-theme hexes so they hold contrast against a pale ground. */
+  --box-1:      #2F7DE0;
+  --box-2:      #1FAE63;
+  --box-3:      #D98A0E;
+  --box-4:      #8B3FE0;
+  --box-5:      #0596AC;
 
   /* Semantic — separate from box identity, never used for a box. */
-  --hit:        #2ED47A;
-  --miss:       #F5555F;
-  --warn:       #F5A524;
+  --hit:        #1FAE63;
+  --miss:       #E23A46;
+  --warn:       #D98A0E;
 
   /* The query marker and its neighbour lines. Deliberately the one colour
    * nothing else uses — the query must never be mistaken for an item. */
-  --query:      #FF4D8F;
+  --query:      #E8296E;
 
-  /* Geometry vs reasoning — the divergence panel's two voices. */
-  --geometry:   #7E89A0;   /* muted: it has an opinion, not authority */
-  --reasoning:  #E6EAF2;   /* bright: it decides */
+  /* Geometry vs reasoning — the two voices rendered inline per chat turn
+   * (see chat.css's .turn-geometry / .turn-answer). */
+  --geometry:   #5A6478;   /* muted: it has an opinion, not authority */
+  --reasoning:  #141922;   /* bright: it decides */
 
   /* Confidence rendering — attributes below the gate are visibly demoted. */
-  --gated-in:   #E6EAF2;
-  --gated-out:  #5A6478;
+  --gated-in:   #141922;
+  --gated-out:  #97A0B2;
 
   --mono: ui-monospace, 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, 'Segoe UI', sans-serif;
 
   /* Type scale — stay on it. */
-  --t-xs:   10.5px;   /* eyebrows, tags */
-  --t-sm:   12px;     /* data, pipeline strip */
-  --t-base: 13.5px;   /* body */
-  --t-lg:   16px;     /* answer text */
-  --t-xl:   19px;     /* headings */
+  --t-xs:   10.5px;
+  --t-sm:   12px;
+  --t-base: 13.5px;
+  --t-lg:   16px;
+  --t-xl:   19px;
 
-  --r-sm: 6px;
-  --r-md: 10px;
-  --r-lg: 12px;
+  --r-sm: 8px;
+  --r-md: 14px;
+  --r-lg: 20px;
+  --r-xl: 26px;
 
   --gap-1: 4px;
   --gap-2: 8px;
@@ -67,18 +73,17 @@
   --gap-4: 16px;
   --gap-6: 24px;
   --gap-8: 32px;
-}
 
-:root[data-theme="light"] {
-  --bg:         #F4F6FA;
-  --panel:      #FFFFFF;
-  --panel-2:    #EDF0F6;
-  --line:       #D8DEE9;
-  --txt:        #141922;
-  --txt-dim:    #5A6478;
-  --txt-bright: #000000;
-  --geometry:   #5A6478;
-  --reasoning:  #141922;
-  --gated-in:   #141922;
-  --gated-out:  #97A0B2;
+  /* Glass material — the topbar, chat panel, and inspector all use this
+   * recipe: translucent white fill, blur+saturate whatever sits behind it
+   * (the projector's point cloud), a bright top edge, a soft shadow. */
+  --glass-fill:      rgba(255,255,255,0.46);
+  --glass-fill-2:    rgba(255,255,255,0.66);
+  --glass-border:    rgba(255,255,255,0.85);
+  --glass-edge:      rgba(20,25,34,0.07);
+  --glass-blur:      22px;
+  --glass-sat:       1.5;
+  --glass-shadow:
+    0 12px 40px rgba(30,38,64,0.14),
+    0 1px 1px rgba(255,255,255,0.6);
 }
