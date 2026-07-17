@@ -1,13 +1,7 @@
 [project]
 name = "stash"
 version = "0.1.0"
-# Upper-bounded (not just ">=3.11"): with an unbounded floor, uv's universal
-# resolver hedges against hypothetical Python 3.14 (where numba has no wheels
-# yet) by silently downgrading umap-learn to the ancient 0.4.6 for the whole
-# >=3.12 fork. Capping at <3.13 removes that hedge and lets it resolve
-# umap-learn/numba/llvmlite normally for the Python versions this project
-# actually runs on.
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.11"
 dependencies = [
     "openai>=1.0.0",
     "sqlite-vec",
@@ -20,11 +14,13 @@ dependencies = [
     "scipy",
     "scikit-learn",
     "umap-learn",
-    # Pinned explicitly (otherwise transitive-only, via umap-learn -> pynndescent):
-    # without a floor, uv's resolver picks pynndescent 0.5.13, which drags in
-    # numba 0.53.1 / llvmlite 0.36.0 — llvmlite 0.36.0 refuses to build on
-    # Python >=3.10 at all. This forces the modern pynndescent/numba/llvmlite
-    # chain umap-learn actually needs on 3.11+.
+    # Pinned explicitly (otherwise transitive-only, via umap-learn -> pynndescent).
+    # This floor is load-bearing: without it uv resolves pynndescent 0.5.13 ->
+    # numba 0.53.1 -> llvmlite 0.36.0, which predates Python 3.10 support and
+    # fails to build. The floor forces the modern pynndescent/numba/llvmlite
+    # chain (0.6.0 / 0.66.0 / 0.48.0) that umap-learn needs on 3.11+.
+    # Measured: this floor alone decides the outcome — it is necessary and
+    # sufficient, and independent of any requires-python upper bound.
     "pynndescent>=0.6",
 ]
 

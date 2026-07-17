@@ -14,9 +14,9 @@ records the measurements that drove them), the pinned contract at
 the code and the plan disagree, this document follows the code and says so.
 
 > **Branch note (`v2-projector`).** `stash/clustering.py`, `GET /items`, and the projection
-> fingerprint cache are landing right now under
-> [`.superpowers/sdd/v2-task-3b-brief.md`](../.superpowers/sdd/v2-task-3b-brief.md). Diagrams mark
-> those parts explicitly. Everything else describes code on disk today.
+> fingerprint cache landed under
+> [`.superpowers/sdd/v2-task-3b-brief.md`](../.superpowers/sdd/v2-task-3b-brief.md) and are
+> described here as code on disk today, along with everything else.
 
 ---
 
@@ -303,7 +303,7 @@ flowchart TD
     geo["geometry_nearest = min distance<br/>over ALL items, not the fill"]
     fillstage --> geo
 
-    project["<b>project</b> — see projection diagram<br/>project_items over all vectors<br/>+ project_query on the query vector"]
+    project["<b>STAGE: project</b> ⏱<br/>get_projection — fingerprint check,<br/>cache hit or refit. Never project_items direct.<br/>+ project_query on the query vector<br/>detail: 'cached, 23 items' /<br/>'refit umap, 142 items'"]
     geo --> project
 
     anyfill{"fill empty?<br/>nothing survived 1.2"}
@@ -318,8 +318,8 @@ flowchart TD
     reason["<b>STAGE: reason</b> ⏱<br/>FlexRouter.generate tier=default<br/>SYSTEM_PROMPT: default to NO<br/>detail: the model that actually served it"]
     build --> reason
 
-    fallback["Fallback on exception:<br/>'Found: name in box …'<br/>model_detail = 'unknown'"]
-    reason -.->|"provider error"| fallback
+    fallback["On exception — REFUSES to answer<br/>'I can't answer that right now — the<br/>reasoning model is unreachable.'<br/>detail: 'unreachable — {ExceptionType}'<br/>location_photo withheld<br/>results[] + geometry_nearest still ride along"]
+    reason -.->|"every provider failed"| fallback
 
     resp["JSONResponse<br/>answer · query_xyz · geometry_nearest<br/>results[] with xyz + in_fill<br/>pipeline[] · prompt_sent · location_photo"]
     reason --> resp
@@ -332,7 +332,7 @@ flowchart TD
     classDef display fill:#f3e8fd,stroke:#a142f4,stroke-width:2px,color:#0f172a
     class embed,fillstage,reason,project timed
     class pre,walk,group gate
-    class resp,noLLM,bail,bail2 exit
+    class resp,noLLM,bail,bail2,fallback exit
     class geo display
 ```
 
@@ -343,9 +343,11 @@ pipeline strip:
 embed · 180ms · text-embedding-3-small  →  fill · 3ms · 128 of 300, 3.9k tok  →  reason · 420ms · cerebras/zai-glm-4.7
 ```
 
-> **In progress:** the `project` stage is *drawn* as timed because task 3b requires it, but is
-> **not timed in the code today** — the projection block between `fill` and `reason` currently runs
-> unmeasured. See §7.
+The `project` stage sits between `fill` and `reason` and reports its cache state
+(`cached, 23 items` vs `refit umap, 142 items`), so a refit you paid for is always visible. It is
+appended *after* its work completes, including the `project_query` `RuntimeError` retry — a retry
+forces a refit, and reporting `cached, 0ms` before that refit ran would hide the very cost the
+stage exists to expose. See §6.
 
 ### Why there is no top-k
 
@@ -538,9 +540,10 @@ and for PCA below N=3. Callers already handle `None`, so this adds no new case.
 
 `project_query` **always** uses `.transform()` on the cached fit, never refits — refitting on a
 single point would be meaningless and would move every item's position out from under the frontend.
-`/search` re-projects on every request specifically so `results[].xyz` and `query_xyz` come from the
-same fitted transform within one request; it catches the `RuntimeError` and refits once if a
-concurrent write raced it.
+`/search` takes `results[].xyz` and `query_xyz` from the same fitted transform within one request,
+so the query point and the items it is compared against always share a coordinate space. It catches
+the `RuntimeError` and refits once if a concurrent write raced it — and that forced refit is
+reported in the `project` stage as `refit … (query retry)` rather than as a cache hit (§6).
 
 ### Why clusters are computed, not read from tags
 
@@ -714,40 +717,49 @@ architecture.*
 
 ## Appendix — where the code and the docs currently disagree
 
-Recorded as of `v2-projector`. None of these are blockers; several are already scheduled.
+Recorded as of `v2-projector`. None of these are blockers.
 
-**Scheduled in `v2-task-3b-brief.md` (in flight, do not "fix" independently):**
+**Resolved — 1–6 landed with task 3b, 7 with `7c31cc6`.** Kept rather than deleted so the numbering
+used by earlier reviews still resolves.
 
-1. **No projection cache yet.** `/search` calls `project_items()` on every request. `_db_fingerprint()`
-   and `get_projection()` don't exist in `web_app.py` yet. §6 describes the design; the code is the
-   pre-fix state.
-2. **No `project` pipeline stage.** `web_app.py:318-327` runs unmeasured between `fill` and `reason`.
-3. **`_blank_response` discards measured pipeline data** — it hardcodes `"pipeline": []`, so the
-   empty-DB path throws away `embed` and `fill` timings that were already recorded.
-4. **`GET /items` does not exist yet.**
-5. **`cluster_items` is imported but unused** in `web_app.py`. Note the import is unconditional and
-   `stash/clustering.py` is untracked — so `web_app.py` on this branch imports successfully only
-   because the other agent's working-tree file is present. A fresh clone of the committed tree would
-   fail at import.
-6. **`invalidate` is imported into `web_app.py` and never called.** Expected — §6 explains why it
-   can't be. It'll likely stay imported-unused, or should be dropped from the import.
+1. ~~**No projection cache.**~~ **Fixed (3b).** `_db_fingerprint()` and `get_projection()` are in
+   `web_app.py`; both `/search` and `GET /items` go through the latter, and no route calls
+   `project_items` directly. §6 describes the shipped design, not a plan.
+2. ~~**No `project` pipeline stage.**~~ **Fixed (3b).** The projection block is timed and reported
+   between `fill` and `reason`, with a `detail` distinguishing `cached, N items` from
+   `refit {method}, N items`. The stage is appended *after* its work resolves — including the
+   `project_query` `RuntimeError` retry, which forces a refit and reports `refit … (query retry)`
+   rather than a cache hit.
+3. ~~**`_blank_response` discards measured pipeline data.**~~ **Fixed (3b).** It now accepts an
+   optional `pipeline` and the empty-inventory path passes the `embed`/`fill` stages it already
+   measured. It still defaults to `[]` for the pre-pipeline blank-query guard, which genuinely has
+   no stages yet.
+4. ~~**`GET /items` does not exist.**~~ **Fixed (3b).** Shape as in the brief. An item with no
+   embedding row comes back `xyz: null` / `cluster: null` rather than planted at the origin, where
+   it would be indistinguishable from a real point.
+5. ~~**`cluster_items` imported but unused.**~~ **Stale.** `_refit_projection()` calls it over the
+   same vectors, in the same order, as `project_items`. `stash/clustering.py` is tracked.
+6. ~~**`invalidate` imported and never called.**~~ **Fixed (3b)** — the import was dropped from
+   `web_app.py`. `stash/projection.py` still defines `invalidate()`: it is in the contract and
+   `tests/test_projection.py` calls it directly. §6 explains why the web app cannot use it.
+7. ~~**The FlexRouter exception fallback contradicts the NO-default philosophy.**~~ **Fixed in
+   `7c31cc6`** — *"never answer from distance alone when the model is unreachable"*. The
+   `Found: {name} in box {box_id}` fallback is gone. Every provider failing now produces an explicit
+   refusal — *"I can't answer that right now — the reasoning model is unreachable. I won't guess
+   from search distance alone."* — with `reason` detail `unreachable — {ExceptionType}` and
+   `location_photo` withheld, because a photo would assert in pictures the find the text just
+   declined to assert in words. `results[]` and `geometry_nearest` still ride along for the
+   divergence panel. Note it asserts neither yes **nor** no: the empty-fill branch can say NO
+   because nothing came close, but here candidates *did* come close and nothing judged them.
 
-**Unscheduled — found while writing this, worth a look:**
+**Outstanding — worth a look:**
 
-7. **The FlexRouter exception fallback contradicts the NO-default philosophy.** `web_app.py:349-357`
-   catches any provider error and answers `"Found: {name} in box {box_id}, {location}."` — asserting
-   a positive find, chosen purely by distance, with no model judgment. That's exactly the "distance
-   decides yes/no" behaviour measurement 1 disproves. On "do I have a screwdriver?" with all
-   providers down, Stash would confidently answer *"Found: box of assorted screws in box ATTIC-02"*.
-   The prompt spends a paragraph forbidding precisely this. Given decision 5 already establishes that
-   a bare `NO` is an acceptable no-LLM answer, the safer fallback is probably NO plus an explicit
-   "the model was unreachable" note. Flagging rather than changing — out of scope here.
 8. **`OVERHAUL_PLAN.md` says "20-item database"; `demo_seed.py` now seeds 23** (5+5+4+6+3). The 3b
    brief's example payload also says 23. The measurement tables were presumably taken at 20 items,
    pre-reseed. Distances quoted throughout are still the best evidence available, just noting the
    drift.
 9. **`demo_seed.py:292` prints `http://localhost:8000`; the app serves on `127.0.0.1:47821`**
-   (`web_app.py:379`, matching the frontend dev proxy). Copy-paste dead end.
+   (`web_app.py:539`, matching the frontend dev proxy). Copy-paste dead end.
 10. **`static/index.html` is still served at `/`** — `OVERHAUL_PLAN.md` says it "is superseded and
     should be deleted once the React app lands."
 11. **`@app.on_event("startup")` is deprecated** in current FastAPI in favour of `lifespan`. Works

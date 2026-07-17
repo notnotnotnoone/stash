@@ -24,7 +24,7 @@ import stash.db
 from stash.db import connect
 from stash.config import get as cfg
 from stash.clustering import cluster_items
-from stash.projection import project_items, project_query, invalidate
+from stash.projection import project_items, project_query
 from flexrouter import FlexRouter
 
 app = FastAPI(title="Stash")
@@ -379,7 +379,11 @@ def get_items() -> JSONResponse:
             "location": it["location"],
             "tags": it.get("tags") or [],
             "attributes": it.get("attributes") or [],
-            "xyz": xyz_by_id.get(it["id"], [0.0, 0.0, 0.0]),
+            # xyz is None — not [0, 0, 0] — for an item with no embedding row (an interrupted
+            # ingest, a half-written box). Defaulting to the origin would render a phantom
+            # point indistinguishable from an item that genuinely projects near the centre;
+            # None lets the frontend skip it, and matches the cluster: None it already gets.
+            "xyz": xyz_by_id.get(it["id"]),
             "cluster": cluster_by_id.get(it["id"]),
         }
         for it in all_items
@@ -434,21 +438,30 @@ def search(body: SearchRequest) -> JSONResponse:
     # when the DB changed since the last call, instead of every /search re-running PCA/UMAP.
     t0 = time.perf_counter()
     proj = get_projection()
-    proj_detail = (
-        f"cached, {proj['meta']['n_items']} items"
-        if proj["hit"]
-        else f"refit {proj['meta']['method']}, {proj['meta']['n_items']} items"
-    )
-    pipeline.append({"stage": "project", "ms": _elapsed_ms(t0), "detail": proj_detail})
-
+    forced_refit = False
     try:
         query_xyz = project_query(np.array(query_vec))
     except RuntimeError:
         # Nothing fitted since the last invalidate() (e.g. a concurrent write raced us, or
         # something outside this module dropped stash.projection's fitted model without our
         # cache knowing) — force a fresh fit, bypassing our cache, and retry once.
+        forced_refit = True
         proj = _refit_projection(_db_fingerprint())
         query_xyz = project_query(np.array(query_vec))
+
+    # Appended only now, after the retry has resolved: this stage is appended *after* the work
+    # it measures, never before. A cache hit whose project_query then RuntimeErrors still pays
+    # for a full refit in the branch above, so reporting "cached, 0ms" here — as an append
+    # before the try/except did — would hide a multi-second UMAP fit behind an unmeasured gap.
+    # That is the exact dishonest-latency problem this stage exists to eliminate.
+    if forced_refit:
+        proj_detail = f"refit {proj['meta']['method']} (query retry), {proj['meta']['n_items']} items"
+    elif proj["hit"]:
+        proj_detail = f"cached, {proj['meta']['n_items']} items"
+    else:
+        proj_detail = f"refit {proj['meta']['method']}, {proj['meta']['n_items']} items"
+    pipeline.append({"stage": "project", "ms": _elapsed_ms(t0), "detail": proj_detail})
+
     xyz_by_id = {
         item_id: [float(x) for x in pos] for item_id, pos in zip(proj["ids"], proj["positions"])
     }

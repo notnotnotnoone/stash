@@ -1,12 +1,20 @@
 """Tests for the Stash query web app (web_app.py).
 
-web_app consumes stash.projection (project_items, project_query, invalidate) and
-stash.clustering (cluster_items). Every test that exercises /search or /items patches those
+web_app imports project_items/project_query from stash.projection and cluster_items from
+stash.clustering at module scope. Every test that exercises /search or /items patches those
 names on web_app, plus the DB-touching internals (_knn_all, _all_items, _all_item_vectors,
 _db_fingerprint) so nothing here ever needs a real sqlite file, and stash.db.embed /
 web_app.router.generate so nothing hits a network.
+
+Those patches deliberately do NOT pass create=True. It was needed once, when web_app guarded
+the stash.projection import in a try/except ImportError because the module was being written
+concurrently and might genuinely not exist. That guard is gone and the names always exist, so
+create=True would now only suppress the error we want: it lets a patch silently invent an
+attribute the implementation never reads, which is how a test comes to assert nothing at all.
+Letting patch.object raise on an unknown name is the point.
 """
 
+import time
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -107,12 +115,9 @@ def client():
         patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
         patch("stash.db.embed", return_value=FAKE_VECTOR),
         patch.object(web_app.router, "generate", return_value=FAKE_LLM_RESPONSE),
-        patch.object(web_app, "project_items", side_effect=_fake_project_items, create=True),
-        patch.object(
-            web_app, "project_query", return_value=np.array([1.0, 2.0, 3.0]), create=True
-        ),
-        patch.object(web_app, "cluster_items", side_effect=_fake_cluster_items, create=True),
-        patch.object(web_app, "invalidate", create=True),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items),
+        patch.object(web_app, "project_query", return_value=np.array([1.0, 2.0, 3.0])),
+        patch.object(web_app, "cluster_items", side_effect=_fake_cluster_items),
         patch("web_app.Path.exists", return_value=True),
     ):
         with TestClient(web_app.app) as c:
@@ -174,10 +179,8 @@ def test_everything_beyond_prefilter_returns_no_without_llm_call() -> None:
         patch.object(web_app, "_knn_all", return_value=far_items),
         patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
         patch("stash.db.embed", return_value=FAKE_VECTOR),
-        patch.object(web_app, "project_items", side_effect=_fake_project_items, create=True),
-        patch.object(
-            web_app, "project_query", return_value=np.array([0.0, 0.0, 0.0]), create=True
-        ),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items),
+        patch.object(web_app, "project_query", return_value=np.array([0.0, 0.0, 0.0])),
         patch.object(web_app.router, "generate") as mock_generate,
     ):
         with TestClient(web_app.app) as c:
@@ -321,10 +324,8 @@ def test_geometry_nearest_is_true_min_distance_even_when_model_disagrees() -> No
         patch.object(web_app, "_knn_all", return_value=items),
         patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
         patch("stash.db.embed", return_value=FAKE_VECTOR),
-        patch.object(web_app, "project_items", side_effect=_fake_project_items, create=True),
-        patch.object(
-            web_app, "project_query", return_value=np.array([0.0, 0.0, 0.0]), create=True
-        ),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items),
+        patch.object(web_app, "project_query", return_value=np.array([0.0, 0.0, 0.0])),
         patch.object(web_app.router, "generate", return_value=llm_response),
     ):
         with TestClient(web_app.app) as c:
@@ -388,10 +389,8 @@ def client_post_via_fixture(items):
         ),
         patch("stash.db.embed", return_value=FAKE_VECTOR),
         patch.object(web_app.router, "generate", return_value=FAKE_LLM_RESPONSE),
-        patch.object(web_app, "project_items", side_effect=_fake_project_items, create=True),
-        patch.object(
-            web_app, "project_query", return_value=np.array([1.0, 2.0, 3.0]), create=True
-        ),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items),
+        patch.object(web_app, "project_query", return_value=np.array([1.0, 2.0, 3.0])),
     ):
         with TestClient(web_app.app) as c:
             return c.post("/search", json={"query": "green shirt with a burn mark"})
@@ -417,10 +416,8 @@ def test_search_missing_photo_returns_null_location_photo() -> None:
         patch.object(web_app, "_all_item_vectors", return_value=([99], np.zeros((1, 1536)))),
         patch("stash.db.embed", return_value=FAKE_VECTOR),
         patch.object(web_app.router, "generate", return_value=FAKE_LLM_RESPONSE),
-        patch.object(web_app, "project_items", side_effect=_fake_project_items, create=True),
-        patch.object(
-            web_app, "project_query", return_value=np.array([0.0, 0.0, 0.0]), create=True
-        ),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items),
+        patch.object(web_app, "project_query", return_value=np.array([0.0, 0.0, 0.0])),
     ):
         with TestClient(web_app.app) as c:
             resp = c.post("/search", json={"query": "widget"})
@@ -472,6 +469,62 @@ def test_search_pipeline_project_stage_distinguishes_cache_hit_from_refit(
     stage2 = project_stage(resp2.json())
     assert stage1["detail"] == "refit pca, 2 items"
     assert stage2["detail"] == "cached, 2 items"
+
+
+def test_search_project_stage_is_honest_when_project_query_retry_forces_a_refit(
+    client: TestClient,
+) -> None:
+    """A cache hit whose project_query then RuntimeErrors pays for a refit — and must say so.
+
+    The retry branch calls _refit_projection(), which is the expensive thing (a UMAP fit at
+    >=100 items takes seconds). If the 'project' stage is appended before project_query runs,
+    it reports 'cached, N items / 0ms' while a multi-second refit happens afterwards, untimed
+    — exactly the dishonest-latency problem the stage was added to eliminate.
+
+    So: the refit must be inside the stage's measured window, and the detail must not claim a
+    cache hit.
+    """
+    import web_app
+
+    SLOW_REFIT_S = 0.06
+
+    def slow_project_items(vectors):
+        time.sleep(SLOW_REFIT_S)
+        return _fake_project_items(vectors)
+
+    with patch.object(web_app, "_db_fingerprint", return_value=(2, 2)):
+        # First call populates the cache, so the second call is a genuine cache hit.
+        client.post("/search", json={"query": "power bank"})
+
+        # On the second call project_query raises once, forcing the retry refit.
+        raised = []
+
+        def flaky_project_query(vec):
+            if not raised:
+                raised.append(True)
+                raise RuntimeError("nothing fitted since the last invalidate()")
+            return np.array([1.0, 2.0, 3.0])
+
+        with (
+            patch.object(web_app, "project_query", side_effect=flaky_project_query),
+            patch.object(web_app, "project_items", side_effect=slow_project_items),
+        ):
+            resp = client.post("/search", json={"query": "power bank"})
+
+    assert resp.status_code == 200
+    assert raised, "project_query never raised — the retry branch was not exercised"
+
+    stage = next(s for s in resp.json()["pipeline"] if s["stage"] == "project")
+    assert "cached" not in stage["detail"], (
+        f"project stage claimed a cache hit ({stage['detail']!r}) while the retry branch "
+        "actually paid for a refit"
+    )
+    assert "refit" in stage["detail"]
+    # The refit must fall inside the measured window, not after it.
+    assert stage["ms"] >= 50, (
+        f"project stage reported {stage['ms']}ms but the forced refit alone took "
+        f">={int(SLOW_REFIT_S * 1000)}ms — the refit ran outside the timed window"
+    )
 
 
 def test_search_provider_failure_never_asserts_a_find_from_distance(client: TestClient) -> None:
@@ -543,11 +596,13 @@ def test_get_items_returns_positioned_inventory() -> None:
         ),
     ]
 
+    # Cluster labels [7, 8] rather than [1, 2]: with ids 1 and 2, labels that match the ids
+    # would let a buggy `cluster: it["id"]` pass this test unnoticed.
     with (
         patch.object(web_app, "_all_items", return_value=items),
         patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
-        patch.object(web_app, "project_items", side_effect=_fake_project_items, create=True),
-        patch.object(web_app, "cluster_items", return_value=[1, 2], create=True),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items),
+        patch.object(web_app, "cluster_items", return_value=[7, 8]),
     ):
         with TestClient(web_app.app) as c:
             resp = c.get("/items")
@@ -556,8 +611,8 @@ def test_get_items_returns_positioned_inventory() -> None:
     data = resp.json()
     assert len(data["items"]) == 2
     assert data["items"][0]["xyz"] == [0.0, 0.0, 0.0]
-    assert data["items"][0]["cluster"] == 1
-    assert data["items"][1]["cluster"] == 2
+    assert data["items"][0]["cluster"] == 7
+    assert data["items"][1]["cluster"] == 8
     assert data["items"][0]["tags"] == [{"tag": "electronics", "confidence": 0.9}]
     assert set(data["boxes"]) == {"SHED-01", "SHED-02"}
     assert set(data["tags"]) == {"electronics", "camping"}
@@ -593,11 +648,9 @@ def test_get_items_boxes_and_tags_are_sorted_and_deduplicated() -> None:
 
     with (
         patch.object(web_app, "_all_items", return_value=items),
-        patch.object(
-            web_app, "_all_item_vectors", return_value=([1, 2, 3], np.zeros((3, 1536)))
-        ),
-        patch.object(web_app, "project_items", side_effect=_fake_project_items, create=True),
-        patch.object(web_app, "cluster_items", return_value=[1, 1, 2], create=True),
+        patch.object(web_app, "_all_item_vectors", return_value=([1, 2, 3], np.zeros((3, 1536)))),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items),
+        patch.object(web_app, "cluster_items", return_value=[1, 1, 2]),
     ):
         with TestClient(web_app.app) as c:
             resp = c.get("/items")
@@ -607,35 +660,102 @@ def test_get_items_boxes_and_tags_are_sorted_and_deduplicated() -> None:
     assert data["tags"] == ["alpha", "zeta"]
 
 
-def test_get_items_index_alignment_with_projection() -> None:
-    """items[i]['xyz'] must be the i-th row of project_items's return, not a shuffled one.
+def test_get_items_item_without_an_embedding_row_gets_null_xyz() -> None:
+    """An item with no embedding row must come back xyz: null, not planted at the origin.
 
-    This is the one real hazard the brief calls out: getting the id ordering wrong silently
-    mis-positions every point.
+    3 items but only 2 embedding rows is a data-integrity problem (an interrupted ingest, a
+    half-written box). Defaulting the odd one out to [0, 0, 0] renders it as a real point at
+    the centre of the projection, indistinguishable from an item that genuinely projects
+    there — the frontend cannot tell it apart, so it cannot skip it. null can be skipped, and
+    matches the cluster: null the same item already gets.
+    """
+    import web_app
+
+    items = [make_item(1, "power bank"), make_item(2, "USB charger"), make_item(3, "orphan")]
+
+    with (
+        patch.object(web_app, "_all_items", return_value=items),
+        # Only ids 1 and 2 have vectors — item 3's embedding row is missing.
+        patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items),
+        patch.object(web_app, "cluster_items", return_value=[7, 8]),
+    ):
+        with TestClient(web_app.app) as c:
+            resp = c.get("/items")
+
+    assert resp.status_code == 200
+    data = resp.json()
+
+    orphan = next(it for it in data["items"] if it["id"] == 3)
+    assert orphan["xyz"] is None, (
+        f"item with no embedding row got xyz {orphan['xyz']} — a phantom point at the origin"
+    )
+    assert orphan["cluster"] is None
+
+    # Items that do have vectors are unaffected, and the item is still listed.
+    assert len(data["items"]) == 3
+    assert data["items"][0]["xyz"] == [0.0, 0.0, 0.0]
+    assert data["items"][0]["cluster"] == 7
+    assert data["projection"]["n_items"] == 2
+
+
+def test_get_items_index_alignment_with_projection() -> None:
+    """xyz and cluster must follow each item's ID, not its position in either list.
+
+    This is the one real hazard the brief calls out: _all_items() orders by i.id while
+    _all_item_vectors() orders by rowid, and they are separate queries. So the two orderings
+    here deliberately DISAGREE — vectors come back as [30, 10, 20] against items [10, 20, 30].
+    When both orders agree, positional indexing and id-keyed lookup are mathematically
+    identical and a naive zip passes; the disagreement is the entire point of this test.
+
+    Cluster labels are [7, 8, 9] rather than [1, 2, 3] so they can be confused with neither
+    the ids nor the row indices — a buggy `cluster: it["id"]` or `cluster: idx` must not pass.
     """
     import web_app
 
     items = [make_item(10, "a"), make_item(20, "b"), make_item(30, "c")]
 
+    # Row i of the projection is [i, 2i, 3i], so each row is identifiable by its first value.
     def fake_project(vectors):
         n = len(vectors)
         positions = np.array([[float(i), float(i) * 2, float(i) * 3] for i in range(n)])
         return positions, {"method": "pca", "n_items": n, "explained_variance": [0.5, 0.3, 0.1]}
 
+    # Vector order [30, 10, 20] != item order [10, 20, 30]. Pairing by id:
+    #   id 30 -> row 0 -> [0, 0, 0], cluster 7
+    #   id 10 -> row 1 -> [1, 2, 3], cluster 8
+    #   id 20 -> row 2 -> [2, 4, 6], cluster 9
+    # A positional zip would instead give id 10 row 0, id 20 row 1, id 30 row 2 — every one
+    # of the three assertions below then fails.
+    expected = {
+        10: {"xyz": [1.0, 2.0, 3.0], "cluster": 8},
+        20: {"xyz": [2.0, 4.0, 6.0], "cluster": 9},
+        30: {"xyz": [0.0, 0.0, 0.0], "cluster": 7},
+    }
+
     with (
         patch.object(web_app, "_all_items", return_value=items),
         patch.object(
-            web_app, "_all_item_vectors", return_value=([10, 20, 30], np.zeros((3, 1536)))
+            web_app, "_all_item_vectors", return_value=([30, 10, 20], np.zeros((3, 1536)))
         ),
-        patch.object(web_app, "project_items", side_effect=fake_project, create=True),
-        patch.object(web_app, "cluster_items", return_value=[1, 2, 3], create=True),
+        patch.object(web_app, "project_items", side_effect=fake_project),
+        patch.object(web_app, "cluster_items", return_value=[7, 8, 9]),
     ):
         with TestClient(web_app.app) as c:
             resp = c.get("/items")
 
     data = resp.json()
-    for i, it in enumerate(data["items"]):
-        assert it["xyz"] == [float(i), float(i) * 2, float(i) * 3]
+    assert [it["id"] for it in data["items"]] == [10, 20, 30]
+    for it in data["items"]:
+        want = expected[it["id"]]
+        assert it["xyz"] == want["xyz"], (
+            f"item {it['id']} got xyz {it['xyz']}, expected {want['xyz']} — "
+            "xyz followed list position rather than item id"
+        )
+        assert it["cluster"] == want["cluster"], (
+            f"item {it['id']} got cluster {it['cluster']}, expected {want['cluster']} — "
+            "cluster followed list position rather than item id"
+        )
 
 
 # --- v2 task 3b: projection cache — the performance fix ---------------------------------------
