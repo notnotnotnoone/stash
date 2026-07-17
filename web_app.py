@@ -23,15 +23,9 @@ from pydantic import BaseModel
 import stash.db
 from stash.db import connect
 from stash.config import get as cfg
+from stash.clustering import cluster_items
+from stash.projection import project_items, project_query, invalidate
 from flexrouter import FlexRouter
-
-# stash/projection.py is owned by a different agent and may not exist yet in this tree.
-# Import defensively so module import (and therefore test collection) never fails on it;
-# every test that needs these patches them on web_app with create=True.
-try:
-    from stash.projection import project_items, project_query, invalidate
-except ImportError:
-    project_items = project_query = invalidate = None
 
 app = FastAPI(title="Stash")
 
@@ -162,6 +156,83 @@ def _all_item_vectors() -> tuple[list[int], np.ndarray]:
     return ids, vectors
 
 
+def _all_items() -> list[dict]:
+    """Every item, id-ordered, as full dicts. Used by GET /items — no KNN, no distance."""
+    conn = connect()
+    try:
+        rows = conn.execute("SELECT * FROM items ORDER BY id").fetchall()
+    finally:
+        conn.close()
+
+    items = []
+    for row in rows:
+        it = dict(row)
+        it["tags"] = json.loads(it["tags"]) if it.get("tags") else []
+        it["attributes"] = json.loads(it["attributes"]) if it.get("attributes") else []
+        items.append(it)
+    return items
+
+
+# {"fingerprint": (count, max_id), "ids": [...], "positions": ndarray, "meta": {...},
+#  "clusters": [...]}. Populated and read only through get_projection(). Not a per-request
+# cache: it lives for the process's lifetime, which is exactly the fix — project_items() (and,
+# at >=100 items, the UMAP fit it runs) used to refit on every /search call.
+_projection_cache: dict | None = None
+
+
+def _db_fingerprint() -> tuple[int, int]:
+    """(item count, max item id) — a ~1ms staleness check for the projection cache.
+
+    Not full change-tracking: save_box deletes+reinserts rows for a box, so max_id moves on
+    any real edit, but a hypothetical edit that touched neither row count nor max id would be
+    missed. This is a single-user local tool; that gap isn't worth building change-tracking
+    for.
+    """
+    conn = connect()
+    try:
+        row = conn.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM items").fetchone()
+    finally:
+        conn.close()
+    return (row[0], row[1])
+
+
+def _refit_projection(fingerprint: tuple[int, int]) -> dict:
+    """Fetch vectors, fit positions + clusters over the whole inventory, and cache them."""
+    global _projection_cache
+    ids, vectors = _all_item_vectors()
+    positions, meta = project_items(vectors)
+    clusters = cluster_items(vectors)
+    _projection_cache = {
+        "fingerprint": fingerprint,
+        "ids": ids,
+        "positions": positions,
+        "meta": meta,
+        "clusters": clusters,
+    }
+    return _projection_cache
+
+
+def get_projection() -> dict:
+    """Cached {ids, positions, meta, clusters, hit} for the whole inventory.
+
+    Refits only when _db_fingerprint() has changed since the last call — otherwise returns the
+    cached positions/meta/clusters untouched. Both /search and GET /items go through this;
+    neither calls project_items or cluster_items directly.
+
+    Why a fingerprint rather than stash.projection.invalidate(): the MCP server that writes
+    items runs in a different process from this web app, so an in-process invalidate() would
+    never be seen here. A DB fingerprint checked per request is correct across processes.
+    invalidate() is left alone for tests to use directly.
+
+    "hit" tells callers whether this call paid for a refit, so the /search pipeline can report
+    it honestly (a UMAP refit at >=100 items takes seconds; a cache hit is ~1ms).
+    """
+    fingerprint = _db_fingerprint()
+    if _projection_cache is not None and _projection_cache["fingerprint"] == fingerprint:
+        return {**_projection_cache, "hit": True}
+    return {**_refit_projection(fingerprint), "hit": False}
+
+
 def _fill_from_items(all_items: list[dict]) -> tuple[list[dict], dict]:
     """The budget-fill algorithm over an already-fetched item list. See budget_fill."""
     considered = len(all_items)
@@ -237,13 +308,16 @@ def _elapsed_ms(t0: float) -> int:
     return int((time.perf_counter() - t0) * 1000)
 
 
-def _blank_response(answer: str) -> JSONResponse:
+def _blank_response(answer: str, pipeline: list[dict] | None = None) -> JSONResponse:
+    """pipeline defaults to [] for the pre-pipeline empty-query guard, but callers past that
+    point (e.g. an empty inventory) must pass their already-measured stages — see task 3
+    review finding (i): hardcoding [] here silently threw away real embed/fill timings."""
     return JSONResponse({
         "answer": answer,
         "query_xyz": [0.0, 0.0, 0.0],
         "geometry_nearest": None,
         "results": [],
-        "pipeline": [],
+        "pipeline": pipeline or [],
         "prompt_sent": "",
         "location_photo": None,
     })
@@ -281,6 +355,44 @@ def index() -> FileResponse:
     return FileResponse("static/index.html")
 
 
+@app.get("/items")
+def get_items() -> JSONResponse:
+    """The whole inventory, positioned in 3D — the projector's initial state."""
+    all_items = _all_items()
+    if not all_items:
+        return JSONResponse({"items": [], "boxes": [], "tags": [], "projection": None})
+
+    proj = get_projection()
+    xyz_by_id = {
+        item_id: [float(x) for x in pos] for item_id, pos in zip(proj["ids"], proj["positions"])
+    }
+    cluster_by_id = dict(zip(proj["ids"], proj["clusters"]))
+
+    boxes = sorted({it["box_id"] for it in all_items})
+    tags = sorted({tag["tag"] for it in all_items for tag in it.get("tags") or []})
+
+    items = [
+        {
+            "id": it["id"],
+            "name": it["name"],
+            "box_id": it["box_id"],
+            "location": it["location"],
+            "tags": it.get("tags") or [],
+            "attributes": it.get("attributes") or [],
+            "xyz": xyz_by_id.get(it["id"], [0.0, 0.0, 0.0]),
+            "cluster": cluster_by_id.get(it["id"]),
+        }
+        for it in all_items
+    ]
+
+    return JSONResponse({
+        "items": items,
+        "boxes": boxes,
+        "tags": tags,
+        "projection": proj["meta"],
+    })
+
+
 @app.post("/search")
 def search(body: SearchRequest) -> JSONResponse:
     """Embed query, fill the token budget, reason over it, return the projector payload."""
@@ -309,7 +421,7 @@ def search(body: SearchRequest) -> JSONResponse:
     })
 
     if not all_items:
-        return _blank_response("I don't have anything in your inventory yet.")
+        return _blank_response("I don't have anything in your inventory yet.", pipeline)
 
     geometry_nearest_item = min(all_items, key=lambda it: it["distance"])
     geometry_nearest = {
@@ -318,19 +430,28 @@ def search(body: SearchRequest) -> JSONResponse:
         "distance": geometry_nearest_item["distance"],
     }
 
-    # Positions for the projector UI. Always (re)project so results[].xyz and query_xyz come
-    # from the same fitted transform this request; project_items also fits+caches, which is
-    # what makes project_query usable below.
-    item_ids, vectors = _all_item_vectors()
-    positions, _meta = project_items(vectors)
+    # Positions for the projector UI, via the shared cache (see get_projection): refits only
+    # when the DB changed since the last call, instead of every /search re-running PCA/UMAP.
+    t0 = time.perf_counter()
+    proj = get_projection()
+    proj_detail = (
+        f"cached, {proj['meta']['n_items']} items"
+        if proj["hit"]
+        else f"refit {proj['meta']['method']}, {proj['meta']['n_items']} items"
+    )
+    pipeline.append({"stage": "project", "ms": _elapsed_ms(t0), "detail": proj_detail})
+
     try:
         query_xyz = project_query(np.array(query_vec))
     except RuntimeError:
-        # Nothing fitted since the last invalidate() (e.g. a concurrent write raced us) —
-        # refit once and retry.
-        positions, _meta = project_items(vectors)
+        # Nothing fitted since the last invalidate() (e.g. a concurrent write raced us, or
+        # something outside this module dropped stash.projection's fitted model without our
+        # cache knowing) — force a fresh fit, bypassing our cache, and retry once.
+        proj = _refit_projection(_db_fingerprint())
         query_xyz = project_query(np.array(query_vec))
-    xyz_by_id = {item_id: [float(x) for x in pos] for item_id, pos in zip(item_ids, positions)}
+    xyz_by_id = {
+        item_id: [float(x) for x in pos] for item_id, pos in zip(proj["ids"], proj["positions"])
+    }
 
     results = _serialize_results(all_items, filled_ids, xyz_by_id)
 

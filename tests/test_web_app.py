@@ -1,19 +1,31 @@
 """Tests for the Stash query web app (web_app.py).
 
-web_app consumes stash.projection (project_items, project_query, invalidate), which is being
-written by a different agent in a different worktree and may not exist here. Every test that
-exercises the /search endpoint patches those three names on web_app with create=True, plus the
-DB-touching internals (_knn_all, _all_item_vectors) so nothing here ever needs a real sqlite
-file, and stash.db.embed / web_app.router.generate so nothing hits a network.
+web_app consumes stash.projection (project_items, project_query, invalidate) and
+stash.clustering (cluster_items). Every test that exercises /search or /items patches those
+names on web_app, plus the DB-touching internals (_knn_all, _all_items, _all_item_vectors,
+_db_fingerprint) so nothing here ever needs a real sqlite file, and stash.db.embed /
+web_app.router.generate so nothing hits a network.
 """
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
 FAKE_VECTOR = [0.0] * 1536
+
+
+@pytest.fixture(autouse=True)
+def _reset_projection_cache():
+    """web_app._projection_cache is a module-level global — reset it around every test so a
+    cache populated by one test can't leak into the next (and make it pass or fail depending
+    on execution order rather than its own patches)."""
+    import web_app
+
+    web_app._projection_cache = None
+    yield
+    web_app._projection_cache = None
 
 
 def make_item(
@@ -79,6 +91,12 @@ def _fake_project_items(vectors):
     }
 
 
+def _fake_cluster_items(vectors, k=4):
+    """Stand-in for stash.clustering.cluster_items: N vectors -> N labels, cycling 1..k."""
+    n = len(vectors)
+    return [(i % k) + 1 for i in range(n)]
+
+
 @pytest.fixture()
 def client():
     """TestClient with the DB layer and stash.projection fully mocked out."""
@@ -93,6 +111,7 @@ def client():
         patch.object(
             web_app, "project_query", return_value=np.array([1.0, 2.0, 3.0]), create=True
         ),
+        patch.object(web_app, "cluster_items", side_effect=_fake_cluster_items, create=True),
         patch.object(web_app, "invalidate", create=True),
         patch("web_app.Path.exists", return_value=True),
     ):
@@ -424,3 +443,204 @@ def test_search_missing_photo_returns_null_location_photo() -> None:
     assert resp.status_code == 200
     data = resp.json()
     assert data["location_photo"] is None
+
+
+# --- v2 task 3b: carry-over pipeline-honesty fixes ------------------------------------------
+
+
+def test_search_empty_inventory_preserves_measured_pipeline() -> None:
+    """_knn_all returning [] (nothing in the DB yet) must not discard the embed/fill pipeline
+    stages that were already measured before that point — see task 3 review finding (i)."""
+    import web_app
+
+    with (
+        patch.object(web_app, "_knn_all", return_value=[]),
+        patch("stash.db.embed", return_value=FAKE_VECTOR),
+    ):
+        with TestClient(web_app.app) as c:
+            resp = c.post("/search", json={"query": "do I have a screwdriver"})
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["answer"] == "I don't have anything in your inventory yet."
+    assert data["results"] == []
+    stages = {s["stage"] for s in data["pipeline"]}
+    assert {"embed", "fill"}.issubset(stages)
+
+
+def test_search_pipeline_project_stage_distinguishes_cache_hit_from_refit(
+    client: TestClient,
+) -> None:
+    """The 'project' pipeline stage's detail must say 'refit ...' on a cache miss and
+    'cached ...' on a cache hit — see task 3 review finding (ii). A pipeline strip that hides
+    a multi-second UMAP refit behind an unmeasured gap defeats the point of the feature."""
+    import web_app
+
+    with patch.object(web_app, "_db_fingerprint", return_value=(2, 2)):
+        resp1 = client.post("/search", json={"query": "power bank"})
+        resp2 = client.post("/search", json={"query": "power bank"})
+
+    def project_stage(data):
+        return next(s for s in data["pipeline"] if s["stage"] == "project")
+
+    stage1 = project_stage(resp1.json())
+    stage2 = project_stage(resp2.json())
+    assert stage1["detail"] == "refit pca, 2 items"
+    assert stage2["detail"] == "cached, 2 items"
+
+
+# --- v2 task 3b: GET /items -------------------------------------------------------------------
+
+
+def test_get_items_returns_positioned_inventory() -> None:
+    """GET /items returns every item with xyz, cluster, tags, and boxes populated."""
+    import web_app
+
+    items = [
+        make_item(
+            1,
+            "power bank",
+            box_id="SHED-01",
+            tags=[{"tag": "electronics", "confidence": 0.9}],
+        ),
+        make_item(
+            2,
+            "headlamp",
+            box_id="SHED-02",
+            tags=[{"tag": "camping", "confidence": 0.9}],
+        ),
+    ]
+
+    with (
+        patch.object(web_app, "_all_items", return_value=items),
+        patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items, create=True),
+        patch.object(web_app, "cluster_items", return_value=[1, 2], create=True),
+    ):
+        with TestClient(web_app.app) as c:
+            resp = c.get("/items")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data["items"]) == 2
+    assert data["items"][0]["xyz"] == [0.0, 0.0, 0.0]
+    assert data["items"][0]["cluster"] == 1
+    assert data["items"][1]["cluster"] == 2
+    assert data["items"][0]["tags"] == [{"tag": "electronics", "confidence": 0.9}]
+    assert set(data["boxes"]) == {"SHED-01", "SHED-02"}
+    assert set(data["tags"]) == {"electronics", "camping"}
+    assert data["projection"]["method"] == "pca"
+
+
+def test_get_items_empty_db_returns_empty_lists_and_null_projection() -> None:
+    """An empty DB must return empty lists and projection: null, not a 500."""
+    import web_app
+
+    with patch.object(web_app, "_all_items", return_value=[]):
+        with TestClient(web_app.app) as c:
+            resp = c.get("/items")
+
+    assert resp.status_code == 200
+    assert resp.json() == {"items": [], "boxes": [], "tags": [], "projection": None}
+
+
+def test_get_items_boxes_and_tags_are_sorted_and_deduplicated() -> None:
+    """boxes and tags are the sorted, deduplicated union across all items."""
+    import web_app
+
+    items = [
+        make_item(
+            1,
+            "a",
+            box_id="SHED-02",
+            tags=[{"tag": "zeta", "confidence": 0.9}, {"tag": "alpha", "confidence": 0.8}],
+        ),
+        make_item(2, "b", box_id="SHED-01", tags=[{"tag": "alpha", "confidence": 0.7}]),
+        make_item(3, "c", box_id="SHED-02", tags=[]),
+    ]
+
+    with (
+        patch.object(web_app, "_all_items", return_value=items),
+        patch.object(
+            web_app, "_all_item_vectors", return_value=([1, 2, 3], np.zeros((3, 1536)))
+        ),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items, create=True),
+        patch.object(web_app, "cluster_items", return_value=[1, 1, 2], create=True),
+    ):
+        with TestClient(web_app.app) as c:
+            resp = c.get("/items")
+
+    data = resp.json()
+    assert data["boxes"] == ["SHED-01", "SHED-02"]
+    assert data["tags"] == ["alpha", "zeta"]
+
+
+def test_get_items_index_alignment_with_projection() -> None:
+    """items[i]['xyz'] must be the i-th row of project_items's return, not a shuffled one.
+
+    This is the one real hazard the brief calls out: getting the id ordering wrong silently
+    mis-positions every point.
+    """
+    import web_app
+
+    items = [make_item(10, "a"), make_item(20, "b"), make_item(30, "c")]
+
+    def fake_project(vectors):
+        n = len(vectors)
+        positions = np.array([[float(i), float(i) * 2, float(i) * 3] for i in range(n)])
+        return positions, {"method": "pca", "n_items": n, "explained_variance": [0.5, 0.3, 0.1]}
+
+    with (
+        patch.object(web_app, "_all_items", return_value=items),
+        patch.object(
+            web_app, "_all_item_vectors", return_value=([10, 20, 30], np.zeros((3, 1536)))
+        ),
+        patch.object(web_app, "project_items", side_effect=fake_project, create=True),
+        patch.object(web_app, "cluster_items", return_value=[1, 2, 3], create=True),
+    ):
+        with TestClient(web_app.app) as c:
+            resp = c.get("/items")
+
+    data = resp.json()
+    for i, it in enumerate(data["items"]):
+        assert it["xyz"] == [float(i), float(i) * 2, float(i) * 3]
+
+
+# --- v2 task 3b: projection cache — the performance fix ---------------------------------------
+
+
+def test_search_cache_holds_across_two_calls_with_no_db_change(client: TestClient) -> None:
+    """Two /search calls with no DB change between them must refit exactly once.
+
+    This is the test that proves the performance fix: without a cache, every /search refits
+    PCA/UMAP over the whole inventory, and at >=100 items that refit is a multi-second UMAP fit.
+    """
+    import web_app
+
+    mock_project_items = MagicMock(side_effect=_fake_project_items)
+    with (
+        patch.object(web_app, "project_items", mock_project_items),
+        patch.object(web_app, "_db_fingerprint", return_value=(2, 2)),
+    ):
+        client.post("/search", json={"query": "power bank"})
+        client.post("/search", json={"query": "power bank"})
+
+    assert mock_project_items.call_count == 1
+
+
+def test_search_cache_invalidates_when_db_fingerprint_changes(client: TestClient) -> None:
+    """A /search call after the DB fingerprint changes (e.g. an item was inserted) must refit.
+
+    Proves the fingerprint actually detects change rather than caching forever.
+    """
+    import web_app
+
+    mock_project_items = MagicMock(side_effect=_fake_project_items)
+    with (
+        patch.object(web_app, "project_items", mock_project_items),
+        patch.object(web_app, "_db_fingerprint", side_effect=[(2, 2), (3, 3)]),
+    ):
+        client.post("/search", json={"query": "power bank"})
+        client.post("/search", json={"query": "power bank"})
+
+    assert mock_project_items.call_count == 2
