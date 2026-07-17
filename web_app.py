@@ -1,10 +1,17 @@
-"""Stash query web app — FastAPI server with token-budget fill and FlexRouter reasoning.
+"""Stash query web app — FastAPI server with token-budget fill, multi-turn chat, and
+FlexRouter reasoning.
 
-v2 replaces top-k vector retrieval with a token-budget fill: rather than handing the model
+v2 replaced top-k vector retrieval with a token-budget fill: rather than handing the model
 5 "nearest" candidates (a design that measurably buries the right answer — see budget_fill),
-we hand it every item that fits in TOKEN_BUDGET tokens, nearest-first, and let the model make
-every judgment. NO is the default answer; the model must name a specific matching item to say
-yes.
+it hands over every item that fits in TOKEN_BUDGET tokens, nearest-first, and lets the model
+make every judgment.
+
+v3 replaces the single-shot yes/no `/search` endpoint with multi-turn `/chat`: the model can
+now give open-ended answers ("what am I missing"), not just yes/no, while keeping the same
+grounding discipline — it must still name a real candidate to claim the user owns something.
+Every turn re-runs the embed/fill/project pipeline against the LATEST message only; prior
+turns ride along unchanged (see the candidate re-injection rule in
+.superpowers/sdd/v3-contract.md).
 """
 
 import json
@@ -13,6 +20,7 @@ import struct
 import time
 from collections import defaultdict
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import tiktoken
@@ -64,11 +72,13 @@ router = FlexRouter(cfg("flexrouter_config"))
 SYSTEM_PROMPT = (
     "You are an inventory assistant for Stash, a catalogue of physical storage boxes.\n"
     "\n"
-    "Default to NO. Only answer yes if you can name one specific item below that actually "
-    "matches what the user described. Owning something merely adjacent or similar is not "
-    "owning it — a box of screws is not a screwdriver, a phone case is not a phone. If nothing "
-    "in the list is a real match, say clearly that you don't have it. Do not hedge toward yes "
-    "just to be helpful.\n"
+    "Answer using only the candidates listed below and the conversation so far. Never assert "
+    "that the user owns something unless you can name a specific candidate line that actually "
+    "matches it — owning something merely adjacent or similar does not count (a box of screws "
+    "is not a screwdriver, a phone case is not a phone). If a question asks what's missing, "
+    "compares items, or asks for a summary, ground the answer in what is and is not listed "
+    "below — name real gaps, never invent items that aren't there. Do not hedge toward a "
+    "positive claim just to be helpful.\n"
     "\n"
     "Each candidate line ends with a similarity distance (d=...). Distance is evidence, not "
     "proof: a close distance means the item's recorded description resembles the query in "
@@ -83,7 +93,7 @@ SYSTEM_PROMPT = (
     "described is probably not theirs. When this kind of reasoning drives your answer, say so "
     "briefly.\n"
     "\n"
-    "Be concise. When the answer is yes, name the box ID and location.\n"
+    "Be concise. When you name a match, give the box ID and location.\n"
 )
 
 
@@ -353,8 +363,13 @@ def _build_user_message(query: str, filled: list[dict]) -> str:
     return f'Query: "{query}"\n\nCandidates (nearest first):\n{candidates_text}'
 
 
-class SearchRequest(BaseModel):
-    query: str
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class ChatRequest(BaseModel):
+    messages: list[ChatMessage]
 
 
 @app.get("/items")
@@ -399,10 +414,20 @@ def get_items() -> JSONResponse:
     })
 
 
-@app.post("/search")
-def search(body: SearchRequest) -> JSONResponse:
-    """Embed query, fill the token budget, reason over it, return the projector payload."""
-    query = body.query.strip()
+@app.post("/chat")
+def chat(body: ChatRequest) -> JSONResponse:
+    """Embed the latest message, fill the token budget, reason over the whole conversation,
+    return the projector payload for this turn.
+
+    The frontend owns history and resends the full transcript every call — this endpoint holds
+    no session state. Every turn re-embeds and re-fills against the LATEST user message only;
+    prior turns ride along as plain {role, content} pairs with no candidate dump re-attached, so
+    token growth stays roughly linear in turn count rather than turn count x TOKEN_BUDGET.
+    """
+    if not body.messages or body.messages[-1].role != "user":
+        return _blank_response("Please enter a question.")
+
+    query = body.messages[-1].content.strip()
     if not query:
         return _blank_response("Please enter a question.")
 
@@ -437,7 +462,7 @@ def search(body: SearchRequest) -> JSONResponse:
     }
 
     # Positions for the projector UI, via the shared cache (see get_projection): refits only
-    # when the DB changed since the last call, instead of every /search re-running PCA/UMAP.
+    # when the DB changed since the last call, instead of every /chat re-running PCA/UMAP.
     t0 = time.perf_counter()
     proj = get_projection()
     forced_refit = False
@@ -451,11 +476,6 @@ def search(body: SearchRequest) -> JSONResponse:
         proj = _refit_projection(_db_fingerprint())
         query_xyz = project_query(np.array(query_vec))
 
-    # Appended only now, after the retry has resolved: this stage is appended *after* the work
-    # it measures, never before. A cache hit whose project_query then RuntimeErrors still pays
-    # for a full refit in the branch above, so reporting "cached, 0ms" here — as an append
-    # before the try/except did — would hide a multi-second UMAP fit behind an unmeasured gap.
-    # That is the exact dishonest-latency problem this stage exists to eliminate.
     if forced_refit:
         proj_detail = f"refit {proj['meta']['method']} (query retry), {proj['meta']['n_items']} items"
     elif proj["hit"]:
@@ -487,32 +507,25 @@ def search(body: SearchRequest) -> JSONResponse:
 
     prompt_sent = _build_user_message(query, filled)
     system_msg = {"role": "system", "content": SYSTEM_PROMPT}
-    user_msg = {"role": "user", "content": prompt_sent}
+    # Prior turns ride along exactly as the client sent them — no candidate dump re-attached.
+    # Only the final user message (this turn's) gets prompt_sent (query + fill) as its content.
+    history_msgs = [{"role": m.role, "content": m.content} for m in body.messages[:-1]]
+    final_user_msg = {"role": "user", "content": prompt_sent}
+    llm_messages = [system_msg, *history_msgs, final_user_msg]
 
     t0 = time.perf_counter()
     reached_model = True
     error_detail = None
     try:
-        response = router.generate(messages=[system_msg, user_msg], tier="default")
+        response = router.generate(messages=llm_messages, tier="default")
         answer = response["choices"][0]["message"]["content"]
         model_detail = response.get("model", "unknown") if isinstance(response, dict) else "unknown"
     except Exception as exc:
         reached_model = False
         logger.exception("router.generate failed for query %r", query)
         error_detail = f"{type(exc).__name__}: {exc}"
-        # Every provider failed. Answer neither yes nor no.
-        #
-        # This used to fall back to "Found: {filled[0]}" — the nearest candidate by
-        # distance. That is precisely what this system exists not to do: distance cannot
-        # decide yes/no ("do I have a screwdriver?" puts a box of screws you don't own at
-        # 0.96, closer than the power bank you do own at 1.04), and it was the one path
-        # that answered without ever consulting SYSTEM_PROMPT.
-        #
-        # A bare NO would be dishonest in the other direction. The empty-fill branch above
-        # can say NO because nothing came close; here 130 candidates came close and nothing
-        # judged them. We have no verdict, so we report none. results[] and geometry_nearest
-        # still ride along — the UI can show what the geometry thought while making clear
-        # that nothing decided.
+        # Every provider failed. Answer neither yes nor no — see the module docstring and
+        # v3-contract.md for why this refuses to guess from geometry alone.
         answer = (
             "I can't answer that right now — the reasoning model is unreachable. "
             "I won't guess from search distance alone."
@@ -520,10 +533,10 @@ def search(body: SearchRequest) -> JSONResponse:
         model_detail = f"unreachable — {error_detail}"
     pipeline.append({"stage": "reason", "ms": _elapsed_ms(t0), "detail": model_detail})
 
-    # The location photo is the UI's "here it is" — the whole payoff of a yes. It rides along
-    # only when something actually judged the candidates; with the model unreachable we have no
-    # find to point at, and a photo of the nearest box would assert one in pictures that the
-    # answer text just refused to assert in words.
+    # The location photo is the UI's "here it is" — the whole payoff of a positive answer. It
+    # rides along only when something actually judged the candidates; with the model unreachable
+    # we have no find to point at, and a photo of the nearest box would assert one in pictures
+    # that the answer text just refused to assert in words.
     location_photo = None
     if reached_model:
         photo_path = filled[0].get("location_photo")
@@ -543,7 +556,7 @@ def search(body: SearchRequest) -> JSONResponse:
 
 
 # The built frontend, mounted last. Starlette matches routes in registration order, so a
-# catch-all mount at "/" registered before /search, /items, /photos, /static would swallow
+# catch-all mount at "/" registered before /chat, /items, /photos, /static would swallow
 # every one of them and the API would start returning the SPA's index.html instead of JSON
 # (see test_static_mount_does_not_shadow_api_routes). Guarded on .exists() so the backend
 # still boots — API-only — before a first `npm run build`.

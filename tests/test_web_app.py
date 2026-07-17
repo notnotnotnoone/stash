@@ -1,7 +1,7 @@
 """Tests for the Stash query web app (web_app.py).
 
 web_app imports project_items/project_query from stash.projection and cluster_items from
-stash.clustering at module scope. Every test that exercises /search or /items patches those
+stash.clustering at module scope. Every test that exercises /chat or /items patches those
 names on web_app, plus the DB-touching internals (_knn_all, _all_items, _all_item_vectors,
 _db_fingerprint) so nothing here ever needs a real sqlite file, and stash.db.embed /
 web_app.router.generate so nothing hits a network.
@@ -127,7 +127,7 @@ def client():
 
 def test_search_returns_full_payload(client: TestClient) -> None:
     """POST /search with a valid query returns 200 with the full contract shape."""
-    resp = client.post("/search", json={"query": "do I have a power bank"})
+    resp = client.post("/chat", json={"messages": [{"role": "user", "content": "do I have a power bank"}]})
     assert resp.status_code == 200
     data = resp.json()
     assert "power bank" in data["answer"]
@@ -140,7 +140,7 @@ def test_search_results_carry_the_item_id(client: TestClient) -> None:
     """results[] items include the real items.id so the frontend can join a /search
     result back onto its point on the /items map — name alone is ambiguous (three
     same-named "shirt" items in the demo seed)."""
-    resp = client.post("/search", json={"query": "do I have a power bank"})
+    resp = client.post("/chat", json={"messages": [{"role": "user", "content": "do I have a power bank"}]})
     assert resp.status_code == 200
     data = resp.json()
     ids = [r["id"] for r in data["results"]]
@@ -155,7 +155,7 @@ def test_search_results_carry_the_cluster_field(client: TestClient) -> None:
     mocked _all_item_vectors), so id 1 -> cluster 1, id 2 -> cluster 2 -- the same pairing
     GET /items would report for the same fixture.
     """
-    resp = client.post("/search", json={"query": "do I have a power bank"})
+    resp = client.post("/chat", json={"messages": [{"role": "user", "content": "do I have a power bank"}]})
     assert resp.status_code == 200
     results_by_id = {r["id"]: r for r in resp.json()["results"]}
     assert results_by_id[1]["cluster"] == 1
@@ -221,7 +221,7 @@ def test_static_mount_does_not_shadow_api_routes(built_frontend) -> None:
     with patch.object(built_frontend, "_all_items", return_value=[]):
         with TestClient(built_frontend.app) as c:
             items_resp = c.get("/items")
-            search_resp = c.post("/search", json={"query": "   "})
+            search_resp = c.post("/chat", json={"messages": [{"role": "user", "content": "   "}]})
 
     assert "application/json" in items_resp.headers.get("content-type", "")
     assert items_resp.json() == {"items": [], "boxes": [], "tags": [], "projection": None}
@@ -236,7 +236,7 @@ def test_search_empty_query_returns_validation_message_no_llm_call() -> None:
 
     with patch.object(web_app.router, "generate") as mock_generate:
         with TestClient(web_app.app) as c:
-            resp = c.post("/search", json={"query": "   "})
+            resp = c.post("/chat", json={"messages": [{"role": "user", "content": "   "}]})
 
     assert resp.status_code == 200
     data = resp.json()
@@ -268,7 +268,7 @@ def test_everything_beyond_prefilter_returns_no_without_llm_call() -> None:
         patch.object(web_app.router, "generate") as mock_generate,
     ):
         with TestClient(web_app.app) as c:
-            resp = c.post("/search", json={"query": "do I have a screwdriver"})
+            resp = c.post("/chat", json={"messages": [{"role": "user", "content": "do I have a screwdriver"}]})
 
     assert resp.status_code == 200
     data = resp.json()
@@ -413,7 +413,7 @@ def test_geometry_nearest_is_true_min_distance_even_when_model_disagrees() -> No
         patch.object(web_app.router, "generate", return_value=llm_response),
     ):
         with TestClient(web_app.app) as c:
-            resp = c.post("/search", json={"query": "do I have a screwdriver"})
+            resp = c.post("/chat", json={"messages": [{"role": "user", "content": "do I have a screwdriver"}]})
 
     data = resp.json()
     assert data["geometry_nearest"]["name"] == "box of screws"
@@ -423,7 +423,7 @@ def test_geometry_nearest_is_true_min_distance_even_when_model_disagrees() -> No
 
 def test_response_contains_projector_fields(client: TestClient) -> None:
     """Response must contain query_xyz, pipeline, prompt_sent, and results[].in_fill."""
-    resp = client.post("/search", json={"query": "power bank"})
+    resp = client.post("/chat", json={"messages": [{"role": "user", "content": "power bank"}]})
     data = resp.json()
 
     assert "query_xyz" in data and len(data["query_xyz"]) == 3
@@ -477,7 +477,7 @@ def client_post_via_fixture(items):
         patch.object(web_app, "project_query", return_value=np.array([1.0, 2.0, 3.0])),
     ):
         with TestClient(web_app.app) as c:
-            return c.post("/search", json={"query": "green shirt with a burn mark"})
+            return c.post("/chat", json={"messages": [{"role": "user", "content": "green shirt with a burn mark"}]})
 
 
 def test_search_missing_photo_returns_null_location_photo() -> None:
@@ -504,7 +504,7 @@ def test_search_missing_photo_returns_null_location_photo() -> None:
         patch.object(web_app, "project_query", return_value=np.array([0.0, 0.0, 0.0])),
     ):
         with TestClient(web_app.app) as c:
-            resp = c.post("/search", json={"query": "widget"})
+            resp = c.post("/chat", json={"messages": [{"role": "user", "content": "widget"}]})
 
     assert resp.status_code == 200
     data = resp.json()
@@ -524,7 +524,7 @@ def test_search_empty_inventory_preserves_measured_pipeline() -> None:
         patch("stash.db.embed", return_value=FAKE_VECTOR),
     ):
         with TestClient(web_app.app) as c:
-            resp = c.post("/search", json={"query": "do I have a screwdriver"})
+            resp = c.post("/chat", json={"messages": [{"role": "user", "content": "do I have a screwdriver"}]})
 
     assert resp.status_code == 200
     data = resp.json()
@@ -543,8 +543,8 @@ def test_search_pipeline_project_stage_distinguishes_cache_hit_from_refit(
     import web_app
 
     with patch.object(web_app, "_db_fingerprint", return_value=(2, 2)):
-        resp1 = client.post("/search", json={"query": "power bank"})
-        resp2 = client.post("/search", json={"query": "power bank"})
+        resp1 = client.post("/chat", json={"messages": [{"role": "user", "content": "power bank"}]})
+        resp2 = client.post("/chat", json={"messages": [{"role": "user", "content": "power bank"}]})
 
     def project_stage(data):
         return next(s for s in data["pipeline"] if s["stage"] == "project")
@@ -578,7 +578,7 @@ def test_search_project_stage_is_honest_when_project_query_retry_forces_a_refit(
 
     with patch.object(web_app, "_db_fingerprint", return_value=(2, 2)):
         # First call populates the cache, so the second call is a genuine cache hit.
-        client.post("/search", json={"query": "power bank"})
+        client.post("/chat", json={"messages": [{"role": "user", "content": "power bank"}]})
 
         # On the second call project_query raises once, forcing the retry refit.
         raised = []
@@ -593,7 +593,7 @@ def test_search_project_stage_is_honest_when_project_query_retry_forces_a_refit(
             patch.object(web_app, "project_query", side_effect=flaky_project_query),
             patch.object(web_app, "project_items", side_effect=slow_project_items),
         ):
-            resp = client.post("/search", json={"query": "power bank"})
+            resp = client.post("/chat", json={"messages": [{"role": "user", "content": "power bank"}]})
 
     assert resp.status_code == 200
     assert raised, "project_query never raised — the retry branch was not exercised"
@@ -630,7 +630,7 @@ def test_search_provider_failure_never_asserts_a_find_from_distance(client: Test
     with patch.object(
         web_app.router, "generate", side_effect=RuntimeError("all providers down")
     ):
-        resp = client.post("/search", json={"query": "do I have a screwdriver"})
+        resp = client.post("/chat", json={"messages": [{"role": "user", "content": "do I have a screwdriver"}]})
 
     # Supersedes the old test_flexrouter_exception_falls_back_to_plain_string, which asserted
     # "power bank" in data["answer"] — i.e. it required the fallback to name the nearest item,
@@ -858,8 +858,8 @@ def test_search_cache_holds_across_two_calls_with_no_db_change(client: TestClien
         patch.object(web_app, "project_items", mock_project_items),
         patch.object(web_app, "_db_fingerprint", return_value=(2, 2)),
     ):
-        client.post("/search", json={"query": "power bank"})
-        client.post("/search", json={"query": "power bank"})
+        client.post("/chat", json={"messages": [{"role": "user", "content": "power bank"}]})
+        client.post("/chat", json={"messages": [{"role": "user", "content": "power bank"}]})
 
     assert mock_project_items.call_count == 1
 
@@ -876,7 +876,52 @@ def test_search_cache_invalidates_when_db_fingerprint_changes(client: TestClient
         patch.object(web_app, "project_items", mock_project_items),
         patch.object(web_app, "_db_fingerprint", side_effect=[(2, 2), (3, 3)]),
     ):
-        client.post("/search", json={"query": "power bank"})
-        client.post("/search", json={"query": "power bank"})
+        client.post("/chat", json={"messages": [{"role": "user", "content": "power bank"}]})
+        client.post("/chat", json={"messages": [{"role": "user", "content": "power bank"}]})
 
     assert mock_project_items.call_count == 2
+
+
+def test_chat_prior_turns_ride_along_without_a_fresh_candidate_dump(client: TestClient) -> None:
+    """Only the LATEST user message gets a candidate dump built into its content -- prior
+    turns must reach the model exactly as the client sent them, so token growth stays roughly
+    linear in turn count rather than turn count x TOKEN_BUDGET."""
+    import web_app
+
+    with patch.object(web_app.router, "generate", return_value=FAKE_LLM_RESPONSE) as mock_generate:
+        resp = client.post(
+            "/chat",
+            json={
+                "messages": [
+                    {"role": "user", "content": "do I have a power bank"},
+                    {"role": "assistant", "content": "Yes, in SHED-01."},
+                    {"role": "user", "content": "what about a charger"},
+                ]
+            },
+        )
+
+    assert resp.status_code == 200
+    sent_messages = mock_generate.call_args.kwargs["messages"]
+    # system, then the two prior turns verbatim, then the final user turn with its dump.
+    assert sent_messages[1] == {"role": "user", "content": "do I have a power bank"}
+    assert sent_messages[2] == {"role": "assistant", "content": "Yes, in SHED-01."}
+    assert "Candidates (nearest first)" not in sent_messages[1]["content"]
+    assert "Candidates (nearest first)" not in sent_messages[2]["content"]
+    assert sent_messages[3]["role"] == "user"
+    assert "Candidates (nearest first)" in sent_messages[3]["content"]
+    assert "what about a charger" in sent_messages[3]["content"]
+
+
+def test_chat_empty_messages_returns_validation_message_no_llm_call() -> None:
+    """An empty messages list -> 200, 'Please enter a question.', and the LLM is never called."""
+    import web_app
+
+    with patch.object(web_app.router, "generate") as mock_generate:
+        with TestClient(web_app.app) as c:
+            resp = c.post("/chat", json={"messages": []})
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["answer"] == "Please enter a question."
+    assert data["results"] == []
+    mock_generate.assert_not_called()
