@@ -12,3 +12,6 @@ inbox/**/*.gif
 __pycache__/
 *.pyc
 .env
+.pytest_cache/
+# Isolated worktrees for parallel build agents — scratch, never source.
+.claude/worktrees/

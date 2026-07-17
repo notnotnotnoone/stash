@@ -1,0 +1,72 @@
+/** Mirrors the `/search` response pinned in .superpowers/sdd/v2-contract.md.
+ *  Wave-2 components build against these. If the backend and these disagree,
+ *  the contract file wins — report it, don't patch around it. */
+
+export interface Tag {
+  tag: string;
+  confidence: number;
+}
+
+export interface Attribute {
+  key: string;
+  value: string;
+  confidence: number;
+}
+
+/** Attribute values at or above this shaped the item's embedding; below it,
+ *  the attribute is still shown and still sent to the model, but was kept out
+ *  of the vector. Render the two states differently — the gate is the visible
+ *  proof that confidence is functional rather than decorative. */
+export const CONFIDENCE_GATE = 0.8;
+
+export interface Item {
+  name: string;
+  box_id: string;
+  location: string;
+  tags: Tag[];
+  attributes: Attribute[];
+  distance: number;
+  xyz: [number, number, number];
+  /** Whether this item made the 4k-token budget cut and was sent to the model. */
+  in_fill: boolean;
+}
+
+/** The geometry's opinion. Display only — it never gated the answer.
+ *  It exists so the UI can show the nearest-by-vector being confidently wrong
+ *  while the model is right (e.g. "screwdriver" -> box of screws @ 0.96 -> "no"). */
+export interface GeometryNearest {
+  name: string;
+  box_id: string;
+  distance: number;
+}
+
+export type PipelineStage = "embed" | "fill" | "reason";
+
+export interface PipelineStep {
+  stage: PipelineStage;
+  ms: number;
+  /** e.g. "text-embedding-3-small" | "128 of 300 items, 3.9k tok" | "cerebras/zai-glm-4.7" */
+  detail: string;
+}
+
+export interface SearchResponse {
+  answer: string;
+  query_xyz: [number, number, number];
+  geometry_nearest: GeometryNearest | null;
+  results: Item[];
+  pipeline: PipelineStep[];
+  /** The exact user message sent to the model. Shown in the inspector. */
+  prompt_sent: string;
+  location_photo: string | null;
+}
+
+export type ProjectionMethod = "pca" | "umap";
+
+export interface ProjectionMeta {
+  method: ProjectionMethod;
+  n_items: number;
+  /** PCA only — null for UMAP, which has no explained-variance concept.
+   *  Surface this: 2D PCA on 20 items explained only 21.5% of variance, and
+   *  the projection's honesty about that is a feature. */
+  explained_variance: [number, number, number] | null;
+}

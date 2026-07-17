@@ -1,0 +1,775 @@
+<title>How Stash Works</title>
+
+<style>
+  /* Palette inherited from frontend/src/styles/tokens.css — the app's own
+     design system, so this page reads as the same product. The type scale is
+     deliberately NOT inherited: the app's 13.5px body is instrument-dense and
+     wrong for a page of prose. */
+  :root {
+    --bg:         #0A0C11;
+    --panel:      #12151C;
+    --panel-2:    #171B24;
+    --line:       #252B38;
+    --txt:        #E6EAF2;
+    --txt-dim:    #7E89A0;
+    --txt-bright: #FFFFFF;
+
+    --box-1: #4D9AFF;
+    --box-2: #2ED47A;
+    --box-3: #F5A524;
+    --box-4: #A855F7;
+    --box-5: #06B6D4;
+
+    --hit:   #2ED47A;
+    --miss:  #F5555F;
+    --warn:  #F5A524;
+    --query: #FF4D8F;
+
+    --geometry:  #7E89A0;
+    --reasoning: #E6EAF2;
+
+    --mono: ui-monospace, 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, 'Segoe UI', sans-serif;
+
+    --measure: 64ch;
+    --r-sm: 6px;
+    --r-md: 10px;
+    --r-lg: 12px;
+  }
+
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg:         #F4F6FA;
+      --panel:      #FFFFFF;
+      --panel-2:    #EDF0F6;
+      --line:       #D8DEE9;
+      --txt:        #141922;
+      --txt-dim:    #5A6478;
+      --txt-bright: #000000;
+      --geometry:   #5A6478;
+      --reasoning:  #141922;
+    }
+  }
+  :root[data-theme="light"] {
+    --bg:         #F4F6FA;
+    --panel:      #FFFFFF;
+    --panel-2:    #EDF0F6;
+    --line:       #D8DEE9;
+    --txt:        #141922;
+    --txt-dim:    #5A6478;
+    --txt-bright: #000000;
+    --geometry:   #5A6478;
+    --reasoning:  #141922;
+  }
+  :root[data-theme="dark"] {
+    --bg:         #0A0C11;
+    --panel:      #12151C;
+    --panel-2:    #171B24;
+    --line:       #252B38;
+    --txt:        #E6EAF2;
+    --txt-dim:    #7E89A0;
+    --txt-bright: #FFFFFF;
+    --geometry:   #7E89A0;
+    --reasoning:  #E6EAF2;
+  }
+
+  body {
+    background: var(--bg);
+    color: var(--txt);
+    font-family: var(--sans);
+    font-size: 17px;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap {
+    max-width: var(--measure);
+    margin: 0 auto;
+    padding: 0 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 26px;
+  }
+
+  /* ---- Masthead ---- */
+  .top {
+    max-width: 74ch;
+    margin: 0 auto;
+    padding: 96px 24px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--query);
+  }
+  h1 {
+    font-size: clamp(40px, 7vw, 66px);
+    line-height: 1.02;
+    letter-spacing: -0.035em;
+    font-weight: 800;
+    text-wrap: balance;
+    color: var(--txt-bright);
+    max-width: 15ch;
+  }
+  .standfirst {
+    font-size: 20px;
+    line-height: 1.5;
+    color: var(--txt-dim);
+    max-width: 52ch;
+    text-wrap: pretty;
+  }
+  .rule {
+    height: 1px;
+    background: var(--line);
+    max-width: 74ch;
+    margin: 16px auto 40px;
+  }
+
+  h2 {
+    font-size: 27px;
+    letter-spacing: -0.02em;
+    font-weight: 700;
+    line-height: 1.2;
+    color: var(--txt-bright);
+    text-wrap: balance;
+    margin-top: 42px;
+  }
+  h3 {
+    font-size: 18px;
+    font-weight: 650;
+    color: var(--txt-bright);
+    margin-top: 14px;
+  }
+  p { text-wrap: pretty; }
+  strong { color: var(--txt-bright); font-weight: 650; }
+  em { color: var(--txt); font-style: italic; }
+
+  /* The machine's voice. Anywhere this page shows what the computer literally
+     sees — a number, an embedded string — it speaks in mono. Human prose is
+     sans. Same split the app makes between geometry and reasoning. */
+  .m {
+    font-family: var(--mono);
+    font-size: 0.88em;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    padding: 1px 6px;
+    color: var(--txt);
+    white-space: nowrap;
+  }
+
+  .aside {
+    border-left: 2px solid var(--query);
+    padding: 2px 0 2px 18px;
+    color: var(--txt-dim);
+    font-size: 16px;
+  }
+
+  /* ---- The screwdriver panel: the emotional core, so it breaks out wide ---- */
+  .breakout {
+    max-width: 88ch;
+    margin: 26px auto;
+    padding: 0 24px;
+  }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    padding: 26px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .panel-label {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--txt-dim);
+  }
+
+  .scroller { overflow-x: auto; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 15px;
+    min-width: 460px;
+  }
+  th {
+    text-align: left;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--txt-dim);
+    font-weight: 500;
+    padding: 0 14px 10px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  td {
+    padding: 11px 14px 11px 0;
+    border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+  }
+  tr:last-child td { border-bottom: none; }
+  .num {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--geometry);
+  }
+  .own-y { color: var(--hit);  font-weight: 650; }
+  .own-n { color: var(--miss); font-weight: 650; }
+  .flag {
+    background: color-mix(in srgb, var(--query) 12%, transparent);
+  }
+
+  /* The two-voice verdict: geometry is muted, it only has an opinion.
+     Reasoning is bright, it decides. Straight from the app's tokens. */
+  .verdict { display: flex; flex-direction: column; gap: 10px; }
+  .voice {
+    display: flex;
+    gap: 14px;
+    align-items: baseline;
+    padding: 13px 15px;
+    border-radius: var(--r-md);
+    background: var(--panel-2);
+  }
+  .voice-who {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    flex: 0 0 8.5em;
+  }
+  .voice.geo .voice-who  { color: var(--geometry); }
+  .voice.geo .voice-what { color: var(--geometry); }
+  .voice.rsn { border: 1px solid color-mix(in srgb, var(--query) 45%, transparent); }
+  .voice.rsn .voice-who  { color: var(--query); }
+  .voice.rsn .voice-what { color: var(--reasoning); font-weight: 650; }
+  .voice-what { font-size: 16px; }
+
+  /* ---- Diagrams: always the dark instrument, in both page themes.
+     The projector is a screen; a screen doesn't repaint itself because the
+     page around it went light. This also sidesteps the theme-flip that makes
+     diagram labels vanish. ---- */
+  .figure {
+    background: #0A0C11;
+    border: 1px solid #252B38;
+    border-radius: var(--r-lg);
+    padding: 22px 18px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .figure .cap {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: #7E89A0;
+  }
+  .figure .mermaid-host { overflow-x: auto; }
+  pre.mermaid {
+    text-align: center;
+    min-width: 0;
+  }
+
+  /* ---- Numbered steps. Numbered because this genuinely is a sequence —
+     the four things that happen, in order, every time you ask. ---- */
+  ol.steps {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    counter-reset: s;
+  }
+  ol.steps > li {
+    counter-increment: s;
+    display: grid;
+    grid-template-columns: 2.1em 1fr;
+    gap: 14px;
+    align-items: start;
+  }
+  ol.steps > li::before {
+    content: counter(s, decimal-leading-zero);
+    font-family: var(--mono);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--query);
+    padding-top: 5px;
+  }
+  ol.steps h3 { margin: 0; }
+
+  ul.plain {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  ul.plain > li {
+    display: grid;
+    grid-template-columns: 1.1em 1fr;
+    gap: 8px;
+  }
+  ul.plain > li::before {
+    content: "";
+    width: 5px; height: 5px;
+    border-radius: 50%;
+    background: var(--txt-dim);
+    margin-top: 0.62em;
+  }
+
+  /* ---- Confidence: the app's most distinctive property is that it is never
+     certain. So certainty gets rendered as a real visual dimension. ---- */
+  .attrs { display: flex; flex-direction: column; gap: 9px; }
+  .attr {
+    display: grid;
+    grid-template-columns: 7.5em 1fr 5.2em 3.6em;
+    gap: 12px;
+    align-items: center;
+    font-size: 15px;
+  }
+  .attr-k {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--txt-dim);
+  }
+  .attr-v { color: var(--txt); }
+  .attr.out .attr-v, .attr.out .attr-k { color: #5A6478; }
+  .bar {
+    height: 5px;
+    border-radius: 3px;
+    background: var(--panel-2);
+    overflow: hidden;
+  }
+  .bar > i {
+    display: block;
+    height: 100%;
+    border-radius: 3px;
+    background: var(--hit);
+  }
+  .attr.out .bar > i { background: #5A6478; }
+  .attr-n {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12.5px;
+    color: var(--txt-dim);
+    text-align: right;
+  }
+  .attr-tag {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    text-align: right;
+  }
+  .attr.in  .attr-tag { color: var(--hit); }
+  .attr.out .attr-tag { color: #5A6478; }
+
+  .foot {
+    max-width: 74ch;
+    margin: 70px auto 90px;
+    padding: 26px 24px 0;
+    border-top: 1px solid var(--line);
+    color: var(--txt-dim);
+    font-size: 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .foot a { color: var(--query); }
+
+  @media (max-width: 620px) {
+    .attr { grid-template-columns: 6.4em 1fr 3.4em; }
+    .attr-tag { display: none; }
+    .voice { flex-direction: column; gap: 5px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+  }
+</style>
+
+<header class="top">
+  <div class="eyebrow">Stash — plain english</div>
+  <h1>You already own one. It's in a box.</h1>
+  <p class="standfirst">
+    Stash remembers what you put in storage, and it is allowed to tell you no.
+    Here's how it actually works, without the code.
+  </p>
+</header>
+<div class="rule"></div>
+
+<main class="wrap">
+
+  <p>
+    Everything you own that you aren't currently using is in a box, in the attic or
+    the shed. You know roughly what's up there. You do not know <em>specifically</em>
+    what's up there. So when you need a thing, you stand at the bottom of the ladder,
+    do the arithmetic on twenty minutes of rummaging, and buy another one.
+  </p>
+  <p>
+    Then you find the original. Usually while looking for something else.
+  </p>
+  <p>
+    Stash exists for that one moment: <strong>do I already own this?</strong> You
+    photograph a box before it goes up, and Stash writes down what's inside. Later you
+    ask it a question in plain language, and it answers — including, when it's true,
+    the answer that costs you nothing: <em>no, you don't have that.</em>
+  </p>
+
+  <h2>Getting a box in</h2>
+  <p>
+    You take two photos: one of the box's contents, and one of where the box lives.
+    That second photo is the whole payoff — an answer like "shed, top shelf" is a
+    description, but a photo of the shelf is a destination.
+  </p>
+  <p>
+    An AI looks at the contents photo and writes a list of what it sees. Not a
+    shopping list — a list with <strong>doubt attached</strong>. For each detail, it
+    records how sure it is:
+  </p>
+
+  <div class="breakout">
+    <div class="panel">
+      <div class="panel-label">One item, as Stash records it</div>
+      <div class="attrs">
+        <div class="attr in">
+          <div class="attr-k">it's a</div>
+          <div class="attr-v">shirt</div>
+          <div class="attr-n">—</div>
+          <div class="attr-tag">always</div>
+        </div>
+        <div class="attr in">
+          <div class="attr-k">colour</div>
+          <div class="attr-v">green</div>
+          <div class="bar"><i style="width:99%"></i></div>
+          <div class="attr-n">0.99</div>
+          <div class="attr-tag">counted</div>
+        </div>
+        <div class="attr in">
+          <div class="attr-k">damage</div>
+          <div class="attr-v">spill mark on the shoulder</div>
+          <div class="bar"><i style="width:80%"></i></div>
+          <div class="attr-n">0.80</div>
+          <div class="attr-tag">counted</div>
+        </div>
+        <div class="attr out">
+          <div class="attr-k">logo</div>
+          <div class="attr-v">some text — maybe reading "Shell"?</div>
+          <div class="bar"><i style="width:60%"></i></div>
+          <div class="attr-n">0.60</div>
+          <div class="attr-tag">kept, not counted</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <p>
+    Two rules make this work, and they're both a bit unusual.
+  </p>
+
+  <h3>Nothing is ever 100% sure</h3>
+  <p>
+    The AI is forbidden from claiming certainty. Not discouraged — forbidden; a
+    <span class="m">1.0</span> is rejected outright and the box won't save. The reason
+    is blunt: a model claiming certainty is a model that has stopped thinking. Green
+    at 0.99 is a strong opinion. Green at 1.00 is a machine that's stopped looking at
+    the photo.
+  </p>
+
+  <h3>The shaky details are kept, but they don't shape the map</h3>
+  <p>
+    That "Shell" logo at 0.60 is a guess. It stays on the record and the AI still
+    reads it when you ask a question — but it's kept out of the <em>map</em> (the next
+    section). A guess is worth hearing. It isn't worth rearranging your shed over.
+  </p>
+
+  <h2>The map</h2>
+  <p>
+    Stash turns every item into a point in space. Things that mean similar things end
+    up near each other — the tent pegs drift toward the camping gear, the power bank
+    toward the cables — without anyone telling it what those categories are. It works
+    out the neighbourhoods from the words alone.
+  </p>
+  <p>
+    You can look at this map, spin it around, and see your own attic arranged by
+    meaning. And here's the deliberate part: <strong>Stash never feeds your own labels
+    into the map.</strong> If it did, everything you tagged "camping" would clump
+    together — and the clump would prove nothing, because you're the one who put it
+    there. The map is only worth looking at <em>because it doesn't know what you
+    called things.</em>
+  </p>
+
+  <div class="breakout">
+    <div class="figure">
+      <div class="cap">Fig 1 — what goes into the map, and what doesn't</div>
+      <div class="mermaid-host">
+<pre class="mermaid">
+%%{init: {'theme':'base','themeVariables':{'fontFamily':'ui-sans-serif, system-ui, sans-serif','fontSize':'14px','primaryColor':'#171B24','primaryTextColor':'#E6EAF2','primaryBorderColor':'#252B38','lineColor':'#5A6478','textColor':'#E6EAF2','mainBkg':'#171B24','edgeLabelBackground':'#12151C','background':'#0A0C11'}}}%%
+flowchart TD
+    item["A shirt in a box"]
+    item --> sure["What we're sure about<br/>'shirt' · green · spill mark"]
+    item --> shaky["What we're guessing at<br/>a logo, maybe 'Shell'"]
+    item --> yours["What YOU called it<br/>your labels: clothing, damaged"]
+
+    sure --> map(["Its place on the map"])
+    shaky -.->|"kept on the record,<br/>read by the AI —<br/>but never moves the point"| record["The written record"]
+    yours -.->|"deliberately excluded —<br/>otherwise the map just<br/>shows you your own labels"| record
+    sure --> record
+
+    record --> ai(["The AI reads all of it<br/>when you ask a question"])
+
+    classDef inmap fill:#0F2A1C,stroke:#2ED47A,stroke-width:1.5px,color:#E6EAF2
+    classDef notmap fill:#1A1D26,stroke:#5A6478,stroke-width:1.5px,color:#7E89A0
+    classDef out fill:#12151C,stroke:#FF4D8F,stroke-width:1.5px,color:#E6EAF2
+    class sure,map inmap
+    class shaky,yours notmap
+    class ai,record out
+</pre>
+      </div>
+    </div>
+  </div>
+
+  <h2>Why a computer can't answer this, and an AI can</h2>
+  <p>
+    Here's where Stash stops being a normal search box. This is real data from the
+    actual thing — the numbers are distances, and <strong>smaller means the computer
+    thinks it's a closer match.</strong>
+  </p>
+
+  <div class="breakout">
+    <div class="panel">
+      <div class="panel-label">Measured, against a real shed</div>
+      <div class="scroller">
+        <table>
+          <thead>
+            <tr>
+              <th>You ask for</th>
+              <th>Do you own one?</th>
+              <th>Computer's closest guess</th>
+              <th>How close</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>a power bank</td>
+              <td class="own-y">Yes</td>
+              <td>power bank</td>
+              <td class="num">0.81</td>
+            </tr>
+            <tr class="flag">
+              <td>a screwdriver</td>
+              <td class="own-n">No</td>
+              <td>box of assorted screws</td>
+              <td class="num">0.96</td>
+            </tr>
+            <tr class="flag">
+              <td>something to charge my phone</td>
+              <td class="own-y">Yes</td>
+              <td>power bank</td>
+              <td class="num">1.04</td>
+            </tr>
+            <tr>
+              <td>a kayak</td>
+              <td class="own-n">No</td>
+              <td>tent pegs</td>
+              <td class="num">1.27</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="font-size:15px;color:var(--txt-dim);margin:0;">
+        Read the two highlighted rows together. The screwdriver you <strong>don't
+        own</strong> scores <em>better</em> than the phone charger you <strong>do
+        own</strong>. Any cutoff strict enough to reject the screwdriver also throws
+        away the charger.
+      </p>
+    </div>
+  </div>
+
+  <p>
+    There is no number you can pick that gets both of those right. Not a
+    <em>hard</em> number — <strong>no number at all.</strong> The measurement is
+    telling you something true, just not the thing you asked: it says "screwdriver"
+    and "screws" are words that live near each other. They do! They're both hardware.
+    That's not the question. The question is whether a box of screws is a screwdriver,
+    and it isn't.
+  </p>
+  <p>
+    That's not arithmetic. That's <em>knowing what things are</em>. So Stash stops
+    trying to answer with maths and hands the whole neighbourhood to an AI:
+  </p>
+
+  <div class="breakout">
+    <div class="panel">
+      <div class="panel-label">"Do I have a screwdriver?"</div>
+      <div class="verdict">
+        <div class="voice geo">
+          <div class="voice-who">The maths</div>
+          <div class="voice-what">Closest thing: box of assorted screws — 0.96, in ATTIC-02</div>
+        </div>
+        <div class="voice rsn">
+          <div class="voice-who">The AI</div>
+          <div class="voice-what">No. A box of screws isn't a screwdriver.</div>
+        </div>
+      </div>
+      <p style="font-size:15px;color:var(--txt-dim);margin:0;">
+        Stash shows you both, on purpose. Watching the maths be confidently wrong
+        while the answer is right is the clearest possible demonstration of why the AI
+        is there at all.
+      </p>
+    </div>
+  </div>
+
+  <h2>What actually happens when you ask</h2>
+  <p>
+    Four things, in this order, every time:
+  </p>
+
+  <ol class="steps">
+    <li>
+      <div>
+        <h3>Your question becomes a point on the map</h3>
+        <p>The same treatment every item got. Now "do I have a screwdriver?" has a
+        location, and Stash can see what it landed next to.</p>
+      </div>
+    </li>
+    <li>
+      <div>
+        <h3>The obvious nonsense is dropped</h3>
+        <p>Not to decide anything — just to avoid handing the AI a page of tent pegs
+        when you asked about a kayak. It's a loose sweep, and it is <em>never</em>
+        what says yes or no.</p>
+      </div>
+    </li>
+    <li>
+      <div>
+        <h3>Everything that fits gets handed over</h3>
+        <p>Not the top five. As much of your inventory as will fit in one go —
+        roughly <strong>130 items out of 300</strong>. An extra item the AI ignores
+        costs nothing. An item that never got shown is a wrong answer you never find
+        out about.</p>
+      </div>
+    </li>
+    <li>
+      <div>
+        <h3>The AI reads all of it and decides</h3>
+        <p>It gets the distances too — but as a <em>hint</em>, not a verdict. And its
+        default answer is <strong>no</strong>. To say yes, it has to name the specific
+        thing you own.</p>
+      </div>
+    </li>
+  </ol>
+
+  <div class="breakout">
+    <div class="figure">
+      <div class="cap">Fig 2 — one question, start to finish</div>
+      <div class="mermaid-host">
+<pre class="mermaid">
+%%{init: {'theme':'base','themeVariables':{'fontFamily':'ui-sans-serif, system-ui, sans-serif','fontSize':'14px','primaryColor':'#171B24','primaryTextColor':'#E6EAF2','primaryBorderColor':'#252B38','lineColor':'#5A6478','textColor':'#E6EAF2','mainBkg':'#171B24','edgeLabelBackground':'#12151C','background':'#0A0C11'}}}%%
+flowchart TD
+    q["You: 'do I have a screwdriver?'"]
+    q --> place["Your question gets a place on the map"]
+    place --> sweep["Drop the obvious nonsense<br/>(kayaks, elephants)"]
+    sweep --> nothing{"Anything left<br/>worth looking at?"}
+    nothing -->|"no"| fastno(["'No.'<br/>Instant, and free —<br/>the AI isn't even asked"])
+    nothing -->|"yes"| hand["Hand the AI everything that fits<br/>~130 items, not the top 5"]
+    hand --> think["The AI reads the lot.<br/>Default answer is NO.<br/>Yes means naming the item."]
+    think --> ans(["The answer, plus a photo<br/>of exactly where the box is"])
+
+    classDef you fill:#12151C,stroke:#FF4D8F,stroke-width:1.5px,color:#E6EAF2
+    classDef work fill:#171B24,stroke:#252B38,stroke-width:1.5px,color:#E6EAF2
+    classDef out fill:#0F2A1C,stroke:#2ED47A,stroke-width:1.5px,color:#E6EAF2
+    class q,ans you
+    class place,sweep,hand,think work
+    class fastno,ans out
+</pre>
+      </div>
+    </div>
+  </div>
+
+  <h2>It knows how people misremember</h2>
+  <p>
+    Say you've got three shirts up there, and you ask for <em>the green one with the
+    burn mark</em>. Stash's own measurements rank them like this:
+  </p>
+
+  <div class="breakout">
+    <div class="panel">
+      <div class="panel-label">"a green shirt with a burn mark" — what the maths says</div>
+      <div class="scroller">
+        <table>
+          <thead>
+            <tr><th>Rank</th><th>The shirt</th><th>Distance</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="num">1st</td>
+              <td><strong>green</strong>, burn mark</td>
+              <td class="num">0.62</td>
+            </tr>
+            <tr class="flag">
+              <td class="num">2nd</td>
+              <td><span style="color:var(--miss)">blue</span>, burn mark</td>
+              <td class="num">0.75</td>
+            </tr>
+            <tr class="flag">
+              <td class="num">3rd</td>
+              <td><strong>green</strong>, <span style="color:var(--warn)">spill</span> mark</td>
+              <td class="num">0.87</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <p>
+    The maths latched onto "burn mark" and put the <strong>blue</strong> shirt second —
+    ahead of a green one. But think about how people actually work. You might well
+    misremember a spill as a burn; a mark is a mark, and it's been in a box for two
+    years. You would <em>never</em> call a blue shirt green.
+  </p>
+  <p>
+    So the honest ranking is the opposite of what the numbers say — and the AI knows
+    this, because it knows how human memory fails. It's told outright: people
+    misremember marks and damage all the time, and essentially never colour. Third
+    place is the shirt you probably meant.
+  </p>
+  <p class="aside">
+    This is the reason Stash hands over ~130 items instead of the top few. If it had
+    stopped at the top two, the shirt you actually meant would never have been in the
+    room.
+  </p>
+
+  <h2>It shows its work</h2>
+  <p>
+    Every answer comes with a strip along the top showing what Stash did and how long
+    each part took — reading the photo's words, picking what to hand over, and the AI
+    thinking. Real timings, not decoration. If an answer takes four seconds you get to
+    see which second was which.
+  </p>
+  <p>
+    Same instinct as the map, and as the confidence numbers, and as showing you the
+    maths being wrong: <strong>you should be able to see it working.</strong> A box in
+    an attic is already opaque enough.
+  </p>
+
+</main>
+
+<footer class="foot">
+  <div>
+    <strong style="color:var(--txt-bright)">Stash</strong> — a personal inventory tool
+    for boxes you can't see into.
+  </div>
+  <div>
+    Every number on this page is measured against a real inventory, not illustrative.
+    There's a <a href="https://claude.ai/code/artifact/21cb6ab5-cd89-46fe-87ca-4eed061e89a7">technical version</a>
+    with the full architecture, the schema, and the seven detailed flowcharts.
+  </div>
+</footer>

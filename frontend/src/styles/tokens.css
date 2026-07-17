@@ -1,0 +1,84 @@
+/* Stash v2 design tokens — the single source of truth for colour and type.
+ *
+ * Wave-2 agents build separate components against this file. Do not add
+ * component-specific values here, and do not hardcode colours in components:
+ * if you need a colour that isn't here, that's a signal to stop and ask.
+ *
+ * Register: technical instrument. This is an oscilloscope for your shed, not
+ * a consumer app. Dark is the committed default — a projector reads as an
+ * instrument on dark and as a diagram on light. Light is supported but is the
+ * secondary world.
+ */
+
+:root {
+  /* Ground — near-black, blue-biased. Chosen, not inherited from a grey ramp. */
+  --bg:         #0A0C11;
+  --panel:      #12151C;
+  --panel-2:    #171B24;
+  --line:       #252B38;
+
+  /* Text */
+  --txt:        #E6EAF2;
+  --txt-dim:    #7E89A0;
+  --txt-bright: #FFFFFF;
+
+  /* Box identity — points are coloured by box_id. Five boxes exist today;
+   * these cycle by index for any beyond that. */
+  --box-1:      #4D9AFF;
+  --box-2:      #2ED47A;
+  --box-3:      #F5A524;
+  --box-4:      #A855F7;
+  --box-5:      #06B6D4;
+
+  /* Semantic — separate from box identity, never used for a box. */
+  --hit:        #2ED47A;
+  --miss:       #F5555F;
+  --warn:       #F5A524;
+
+  /* The query marker and its neighbour lines. Deliberately the one colour
+   * nothing else uses — the query must never be mistaken for an item. */
+  --query:      #FF4D8F;
+
+  /* Geometry vs reasoning — the divergence panel's two voices. */
+  --geometry:   #7E89A0;   /* muted: it has an opinion, not authority */
+  --reasoning:  #E6EAF2;   /* bright: it decides */
+
+  /* Confidence rendering — attributes below the gate are visibly demoted. */
+  --gated-in:   #E6EAF2;
+  --gated-out:  #5A6478;
+
+  --mono: ui-monospace, 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, 'Segoe UI', sans-serif;
+
+  /* Type scale — stay on it. */
+  --t-xs:   10.5px;   /* eyebrows, tags */
+  --t-sm:   12px;     /* data, pipeline strip */
+  --t-base: 13.5px;   /* body */
+  --t-lg:   16px;     /* answer text */
+  --t-xl:   19px;     /* headings */
+
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 12px;
+
+  --gap-1: 4px;
+  --gap-2: 8px;
+  --gap-3: 12px;
+  --gap-4: 16px;
+  --gap-6: 24px;
+  --gap-8: 32px;
+}
+
+:root[data-theme="light"] {
+  --bg:         #F4F6FA;
+  --panel:      #FFFFFF;
+  --panel-2:    #EDF0F6;
+  --line:       #D8DEE9;
+  --txt:        #141922;
+  --txt-dim:    #5A6478;
+  --txt-bright: #000000;
+  --geometry:   #5A6478;
+  --reasoning:  #141922;
+  --gated-in:   #141922;
+  --gated-out:  #97A0B2;
+}
