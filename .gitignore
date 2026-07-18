@@ -15,3 +15,8 @@ __pycache__/
 .pytest_cache/
 # Isolated worktrees for parallel build agents — scratch, never source.
 .claude/worktrees/
+# Frozen version snapshots + experimental branch worktrees.
+/v1/
+/v2/
+/v3/
+/experimental/
