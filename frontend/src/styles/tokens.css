@@ -86,4 +86,19 @@
   --glass-shadow:
     0 12px 40px rgba(30,38,64,0.14),
     0 1px 1px rgba(255,255,255,0.6);
+
+  /* Alpha variants of the palette above, reused across the chat transcript's
+   * glass surfaces (bubbles, input bar, send button). Named here rather than
+   * restated as literals in components, same as --glass-fill/-fill-2 above. */
+  --scrollbar-thumb:     rgba(20,25,34,0.18);
+  --ink-border:          rgba(20,25,34,0.10);
+  --query-wash:          rgba(232,41,110,0.10);
+  --query-border:        rgba(232,41,110,0.22);
+  --query-glow:          rgba(232,41,110,0.35);
+  --panel-wash:          rgba(255,255,255,0.7);
+  --panel-focus:         rgba(255,255,255,0.82);
+  --panel-border-strong: rgba(255,255,255,0.9);
+  --turn-shadow:
+    0 1px 0 rgba(255,255,255,0.7) inset,
+    0 6px 18px rgba(30,38,64,0.06);
 }

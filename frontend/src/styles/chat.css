@@ -28,12 +28,12 @@
   flex-direction: column;
   gap: var(--gap-4);
   scrollbar-width: thin;
-  scrollbar-color: rgba(20,25,34,0.2) transparent;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 .chat-scroll::-webkit-scrollbar { width: 8px; }
 .chat-scroll::-webkit-scrollbar-track { background: transparent; }
-.chat-scroll::-webkit-scrollbar-thumb { background: rgba(20,25,34,0.18); border-radius: var(--r-sm); }
+.chat-scroll::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: var(--r-sm); }
 
 .chat-empty {
   margin: auto;
@@ -45,8 +45,8 @@
 .turn-user {
   align-self: flex-end;
   max-width: 72%;
-  background: rgba(232,41,110,0.10);
-  border: 1px solid rgba(232,41,110,0.22);
+  background: var(--query-wash);
+  border: 1px solid var(--query-border);
   border-radius: var(--r-lg);
   padding: var(--gap-2) var(--gap-3);
   font-family: var(--sans);
@@ -61,10 +61,10 @@
   display: grid;
   gap: var(--gap-1);
   background: var(--glass-fill-2);
-  border: 1px solid rgba(255,255,255,0.9);
+  border: 1px solid var(--panel-border-strong);
   border-radius: var(--r-lg);
   padding: var(--gap-3);
-  box-shadow: 0 1px 0 rgba(255,255,255,0.7) inset, 0 6px 18px rgba(30,38,64,0.06);
+  box-shadow: var(--turn-shadow);
 }
 
 .turn-geometry {
@@ -112,7 +112,7 @@
   gap: var(--gap-2);
   align-self: flex-start;
   background: var(--glass-fill-2);
-  border: 1px solid rgba(255,255,255,0.9);
+  border: 1px solid var(--panel-border-strong);
   border-radius: var(--r-lg);
   padding: var(--gap-2) var(--gap-3);
   font-family: var(--sans);
@@ -174,7 +174,7 @@
 }
 
 .chat-input-bar:focus-within {
-  background: rgba(255,255,255,0.82);
+  background: var(--panel-focus);
 }
 
 .chat-textarea {
@@ -204,8 +204,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid rgba(20,25,34,0.10);
-  background: rgba(255,255,255,0.7);
+  border: 1px solid var(--ink-border);
+  background: var(--panel-wash);
   color: var(--gated-out);
   cursor: not-allowed;
   transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
@@ -215,8 +215,8 @@
   cursor: pointer;
   background: var(--query);
   border-color: var(--query);
-  color: #FFFFFF;
-  box-shadow: 0 4px 14px rgba(232,41,110,0.35);
+  color: var(--panel);
+  box-shadow: 0 4px 14px var(--query-glow);
 }
 
 .send-btn:focus-visible {
