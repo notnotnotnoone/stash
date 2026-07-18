@@ -408,19 +408,31 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   // shadowed underside — "lit from overhead" is the ask, not "lit from
   // somewhere."
   //
-  // Two things made the previous rig read as flat/absent: the hemisphere
-  // light had identical (white/white) sky and ground colours, which collapses
-  // it to uniform ambient fill rather than a directional gradient, and that
-  // flat fill (0.65) was strong enough relative to the key light (0.9) that
-  // the one directional cue got washed out. Fixed by giving the hemisphere a
-  // real sky/ground split (still tokens, not literals — see skyColor above)
-  // and by weighting the rig so the key light clearly dominates instead of
-  // competing with the fill. The key light's colour argument stays omitted —
-  // three.js defaults an omitted light colour to white, which sidesteps
-  // inventing a colour that isn't a design token; white illumination isn't a
-  // themed surface, it's the instrument's light source.
+  // Two failed attempts before this one: (1) identical white/white hemisphere
+  // sky/ground collapsed the fill to flat ambient, no gradient at all; (2)
+  // giving the hemisphere a sky/ground split and cranking the key light to
+  // dominate fixed that but introduced a worse bug — the hemisphere's ground
+  // argument was `bg`, the *page* background. In light mode `bg` is pale, so
+  // the shadow side still got some fill and looked plausible. In dark mode
+  // `bg` is near-black, so the shadow side got ~zero light from either
+  // source and every sphere rendered as a hard-edged half-lit/half-black
+  // disc instead of a gradient — a theme-dependent bug the light-mode-only
+  // screenshot that "verified" attempt (2) never had a chance to catch.
+  //
+  // Fixed by decoupling "is there a floor under the shadow side" from theme
+  // background entirely: a flat AmbientLight gives every point on every
+  // sphere a fixed minimum illumination regardless of face normal or which
+  // theme is active, so the shadow side is always a dim, muted version of
+  // the sphere's own colour — never true black. The hemisphere light still
+  // contributes a directional sky/ground tint on top of that floor, and the
+  // key light is toned down from the previous attempt so it no longer blows
+  // past the material's shading range and produces a near-binary cutoff.
+  // Ambient's colour argument stays omitted for the same reason the key
+  // light's does: three.js defaults it to white, which is the instrument's
+  // light source, not a themed surface.
+  scene.add(new THREE.AmbientLight(undefined, 0.42))
   scene.add(new THREE.HemisphereLight(skyColor, bg, 0.3))
-  const keyLight = new THREE.DirectionalLight(undefined, 2.4)
+  const keyLight = new THREE.DirectionalLight(undefined, 1.1)
   // Dominantly overhead (+Y), with only a slight lean so the highlight isn't
   // perfectly dead-centre on every sphere. x/z are small relative to y on
   // purpose — this is what makes the light read as "from above" rather than
