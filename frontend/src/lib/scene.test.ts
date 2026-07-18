@@ -17,7 +17,7 @@ import {
   hoverLabel,
   itemHasTag,
   itemOpacity,
-  nearestNeighbourLinks,
+  minimumSpanningTreeLinks,
   resolveToken,
   type ProjectorItem,
 } from "@/lib/scene"
@@ -208,17 +208,17 @@ describe("resolveToken", () => {
   })
 })
 
-describe("nearestNeighbourLinks", () => {
-  it("connects each point to its k nearest neighbours in projected space", () => {
+describe("minimumSpanningTreeLinks", () => {
+  it("connects a line of points via the two cheapest edges, not the longest", () => {
     // Three points on a line: 0 and 1 are close, 2 is far off to the side.
-    // At k=1, 0's nearest is 1, 1's nearest is 0 (mutual — one edge), and
-    // 2's nearest is 1.
+    // The MST is unique here: (0,1) then (1,2) — connecting 2 straight to 0
+    // would cost more than routing it through 1.
     const placed: [number, number, number][] = [
       [0, 0, 0],
       [1, 0, 0],
       [10, 0, 0],
     ]
-    const pairs = nearestNeighbourLinks(placed, 1)
+    const pairs = minimumSpanningTreeLinks(placed)
     expect(pairs).toEqual(
       expect.arrayContaining([
         [0, 1],
@@ -228,29 +228,61 @@ describe("nearestNeighbourLinks", () => {
     expect(pairs.length).toBe(2)
   })
 
-  it("dedupes a mutual nearest-neighbour pair into a single edge", () => {
+  it("returns exactly one edge for two points", () => {
     const placed: [number, number, number][] = [
       [0, 0, 0],
       [1, 0, 0],
     ]
-    const pairs = nearestNeighbourLinks(placed, 1)
+    const pairs = minimumSpanningTreeLinks(placed)
     expect(pairs).toEqual([[0, 1]])
   })
 
   it("returns no edges for fewer than two points", () => {
-    expect(nearestNeighbourLinks([], 2)).toEqual([])
-    expect(nearestNeighbourLinks([[0, 0, 0]], 2)).toEqual([])
+    expect(minimumSpanningTreeLinks([])).toEqual([])
+    expect(minimumSpanningTreeLinks([[0, 0, 0]])).toEqual([])
   })
 
-  it("caps k at the number of available neighbours rather than erroring", () => {
+  it("connects every point into a single tree with exactly n-1 edges, including an outlier", () => {
+    const placed: [number, number, number][] = [
+      [0, 0, 0],
+      [5, 0, 0],
+      [5, 5, 0],
+      [0, 5, 0],
+      [2.5, 2.5, 50], // far off on its own axis — must still end up linked in
+    ]
+    const pairs = minimumSpanningTreeLinks(placed)
+    expect(pairs.length).toBe(placed.length - 1)
+
+    // Union-find: every point must land in the same connected component.
+    const parent = placed.map((_, i) => i)
+    function find(x: number): number {
+      while (parent[x] !== x) x = parent[x]
+      return x
+    }
+    for (const [a, b] of pairs) {
+      const ra = find(a)
+      const rb = find(b)
+      if (ra !== rb) parent[ra] = rb
+    }
+    const roots = new Set(placed.map((_, i) => find(i)))
+    expect(roots.size).toBe(1)
+  })
+
+  it("never produces a self-loop or a duplicate edge", () => {
     const placed: [number, number, number][] = [
       [0, 0, 0],
       [1, 0, 0],
       [2, 0, 0],
+      [3, 0, 0],
     ]
-    // k=5 requested, only 2 other points exist per node.
-    const pairs = nearestNeighbourLinks(placed, 5)
-    expect(pairs.length).toBe(3) // a fully connected triangle, no duplicates
+    const pairs = minimumSpanningTreeLinks(placed)
+    const seen = new Set<string>()
+    for (const [a, b] of pairs) {
+      expect(a).not.toBe(b)
+      const key = a < b ? `${a}-${b}` : `${b}-${a}`
+      expect(seen.has(key)).toBe(false)
+      seen.add(key)
+    }
   })
 })
 

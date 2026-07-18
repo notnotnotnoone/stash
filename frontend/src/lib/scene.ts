@@ -71,6 +71,16 @@ export const QUERY_TOKEN = "--query"
 
 export const BG_TOKEN = "--bg"
 
+/** The projector's structural (MST) lines connecting every item sphere read
+ *  this token rather than --line (which the floor grid still uses). --line
+ *  is theme-*adaptive* (pale grey in light mode, slate in dark mode) — the
+ *  ask here is the opposite, theme-*inverted*: dark ink against the pale
+ *  light-mode ground, white against the near-black dark-mode ground.
+ *  --txt-bright already is exactly that (#000000 in the base :root block,
+ *  #FFFFFF in :root[data-theme="dark"] — see tokens.css), so no new token is
+ *  needed. */
+export const STRUCTURE_LINK_TOKEN = "--txt-bright"
+
 export const DIM_OPACITY = 0.15
 export const FULL_OPACITY = 1
 
@@ -195,50 +205,79 @@ export function itemOpacity(
   return passesTag && passesFill ? FULL_OPACITY : DIM_OPACITY
 }
 
-/** Each point's k nearest neighbours in the *already-projected* 3D space —
- *  not a fresh embedding-distance computation. `placed` is exactly what the
- *  map already shows, so a line drawn from it is honest about what "nearest"
- *  means here: nearest on screen, which is what the user can actually judge.
+/** A minimum spanning tree over every point's position in the
+ *  *already-projected* 3D space — not a fresh embedding-distance
+ *  computation. `placed` is exactly what the map already shows, so a line
+ *  drawn from it is honest about what "connected" means here: connected on
+ *  screen, which is what the user can actually judge.
  *
- *  k=2: enough for a resting cloud of ~23 items to read as connected
- *  clusters rather than isolated dots, without becoming a hairball once the
- *  inventory grows toward the 100-300 item target (OVERHAUL_PLAN) — at k=2
- *  every point gets at least a little structure, and the total edge count
- *  stays close to n rather than exploding with k.
+ *  This used to be a k=2 nearest-neighbour graph — enough for a resting
+ *  cloud of ~23 items to read as connected clusters, but at real scale (the
+ *  100-300 item target from OVERHAUL_PLAN) k=2 regularly left whole clusters
+ *  visually stranded: if a cluster's two nearest neighbours were both inside
+ *  it, nothing pointed back out to the rest of the cloud, so the "connect
+ *  everything" ask silently failed for exactly the clusters most in need of
+ *  a link out. An MST fixes that by construction: every point is reachable
+ *  from every other, guaranteed, using the fewest edges that can possibly
+ *  guarantee it — exactly n-1 for n items (258 lines for today's 259-item
+ *  dataset) — so the whole cloud reads as one connected web without
+ *  approaching the ~33,000 edges a full n² mesh would draw.
  *
- *  Pairs are deduped: if i's nearest neighbour is j, and j's nearest is also
- *  i, that is one edge, not two drawn on top of each other (which would read
- *  as a brighter, misleadingly "stronger" link).
+ *  Prim's algorithm, grown from point 0: O(n²), which at n≈300 is cheap
+ *  enough that the plain array scan beats the bookkeeping a priority queue
+ *  would add, and needs no library. Distances are compared squared —
+ *  Prim's only ever needs the *ordering* of candidate edges, never the
+ *  actual length, so the sqrt is pure waste.
  */
-export const STRUCTURE_LINK_K = 2
-
-export function nearestNeighbourLinks(
+export function minimumSpanningTreeLinks(
   placed: readonly (readonly [number, number, number])[],
-  k: number = STRUCTURE_LINK_K,
 ): [number, number][] {
   const n = placed.length
-  const seen = new Set<string>()
-  const pairs: [number, number][] = []
+  if (n < 2) return []
 
-  for (let i = 0; i < n; i++) {
-    const distances: { j: number; sq: number }[] = []
-    for (let j = 0; j < n; j++) {
-      if (i === j) continue
-      const dx = placed[i][0] - placed[j][0]
-      const dy = placed[i][1] - placed[j][1]
-      const dz = placed[i][2] - placed[j][2]
-      distances.push({ j, sq: dx * dx + dy * dy + dz * dz })
+  // minDist[v]/viaEdge[v]: the cheapest edge seen so far connecting v to the
+  // tree grown so far, and the tree-side endpoint of that edge. Standard
+  // Prim's bookkeeping — avoids rescanning every tree/non-tree pair every
+  // iteration.
+  const inTree = new Array<boolean>(n).fill(false)
+  const minDist = new Array<number>(n).fill(Infinity)
+  const viaEdge = new Array<number>(n).fill(-1)
+  const edges: [number, number][] = []
+
+  minDist[0] = 0
+  for (let step = 0; step < n; step++) {
+    let u = -1
+    let best = Infinity
+    for (let v = 0; v < n; v++) {
+      if (!inTree[v] && minDist[v] < best) {
+        best = minDist[v]
+        u = v
+      }
     }
-    distances.sort((a, b) => a.sq - b.sq)
-    for (const { j } of distances.slice(0, k)) {
-      const [a, b] = i < j ? [i, j] : [j, i]
-      const key = `${a}-${b}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      pairs.push([a, b])
+    // Can't happen for a finite point set — every non-tree point always has
+    // a finite distance to at least one tree point — but guards the array
+    // indexing below rather than trusting that invariant silently.
+    if (u === -1) break
+
+    inTree[u] = true
+    if (viaEdge[u] !== -1) {
+      const other = viaEdge[u]
+      edges.push(other < u ? [other, u] : [u, other])
+    }
+
+    for (let v = 0; v < n; v++) {
+      if (inTree[v]) continue
+      const dx = placed[u][0] - placed[v][0]
+      const dy = placed[u][1] - placed[v][1]
+      const dz = placed[u][2] - placed[v][2]
+      const sq = dx * dx + dy * dy + dz * dz
+      if (sq < minDist[v]) {
+        minDist[v] = sq
+        viaEdge[v] = u
+      }
     }
   }
-  return pairs
+  return edges
 }
 
 /** Camera distance that frames a set of already-projected points so they
@@ -346,9 +385,10 @@ const SPHERE_WIDTH_SEGMENTS = 10
 const SPHERE_HEIGHT_SEGMENTS = 8
 const MARKER_RADIUS = 0.55
 const NEIGHBOUR_LINE_OPACITY = 0.35
-/** Ambient structural links (nearest-neighbour-in-projected-space) sit well
- *  below the query lines' opacity — they're texture, not signal. See
- *  `nearestNeighbourLinks` for why k=2. */
+/** Ambient structural links (the MST over projected space) sit well below
+ *  the query lines' opacity — they're texture, not signal. See
+ *  `minimumSpanningTreeLinks` for why an MST instead of a sparser or denser
+ *  graph. */
 const STRUCTURE_LINE_OPACITY = 0.18
 const CAMERA_EASE = 0.06
 /** Was the Points raycaster's screen-space pick tolerance; now the radius of
@@ -548,10 +588,13 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   rebuildGrid(styles)
 
   // --- structural connections (resting-state, always on) ---------------------
-  // Nearest-neighbour-in-projected-space lines — see nearestNeighbourLinks for
-  // why k=2. Deliberately a separate LineSegments from the query's neighbour
-  // lines below: different geometry, different material, dimmer opacity, and
-  // never --query (that colour is reserved for the query alone).
+  // A minimum spanning tree over projected space — see
+  // minimumSpanningTreeLinks for why an MST connects the whole cloud with
+  // the fewest possible edges. Deliberately a separate LineSegments from the
+  // query's neighbour lines below: different geometry, different material,
+  // dimmer opacity, and never --query (that colour is reserved for the query
+  // alone) — and, per STRUCTURE_LINK_TOKEN above, a theme-inverted colour
+  // rather than --query's fixed one.
   const structureGeometry = new THREE.BufferGeometry()
   const structureMaterial = new THREE.LineBasicMaterial({
     vertexColors: true,
@@ -683,7 +726,7 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
     const queryNow = new THREE.Color(resolveToken(themeStyles, QUERY_TOKEN))
     markerMaterial.color = queryNow
     linesMaterial.color = queryNow
-    const lineNow = new THREE.Color(resolveToken(themeStyles, "--line"))
+    const structureLinkColor = new THREE.Color(resolveToken(themeStyles, STRUCTURE_LINK_TOKEN))
     rebuildGrid(themeStyles)
 
     norm = computeNormalization(items.map((i) => i.xyz))
@@ -736,20 +779,20 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
     }
     if (pickMesh) pickMesh.instanceMatrix.needsUpdate = true
 
-    rebuildStructureLines(lineNow, bgColor, opacities)
+    rebuildStructureLines(structureLinkColor, bgColor, opacities)
     positionMarker()
     rebuildLines()
   }
 
-  /** Nearest-neighbour-in-projected-space connections, always on — the
-   *  resting-state structure the user asked for ("connections to the
-   *  projector and everything"), as opposed to `rebuildLines` below which
-   *  only exists once a search is active. Each edge is dimmed by its
-   *  dimmer endpoint's opacity, via the same dimToward/itemOpacity math the
-   *  points themselves use, so a filtered-out point's links fade with it
-   *  instead of staying bright and pointing at nothing. */
+  /** The MST connecting every item sphere, always on — the resting-state
+   *  structure the user asked for ("link all of them together"), as opposed
+   *  to `rebuildLines` below which only exists once a search is active. Each
+   *  edge is dimmed by its dimmer endpoint's opacity, via the same
+   *  dimToward/itemOpacity math the points themselves use, so a
+   *  filtered-out point's links fade with it instead of staying bright and
+   *  pointing at nothing. */
   function rebuildStructureLines(lineColor: THREE.Color, bgColor: THREE.Color, opacities: number[]) {
-    const pairs = nearestNeighbourLinks(placed)
+    const pairs = minimumSpanningTreeLinks(placed)
     const verts: number[] = []
     const cols: number[] = []
     for (const [a, b] of pairs) {
