@@ -1,5 +1,7 @@
-/* Styles for the four side panels (PipelineStrip, DivergencePanel, Inspector,
- * AttributeList). Every colour here is a var() from tokens.css — no literals.
+/* Styles for the Inspector and its AttributeList child. Geometry-vs-reasoning
+ * and pipeline timing now render inline per chat turn (see chat.css) rather
+ * than as standalone panels. Every colour here is a var() from tokens.css —
+ * no literals.
  *
  * tokens.css is imported here rather than from index.css so these components
  * are self-contained and carry their own design tokens. If index.css later
@@ -27,157 +29,6 @@
   outline: 2px solid var(--txt);
   outline-offset: 2px;
   border-radius: var(--r-sm);
-}
-
-/* --------------------------------------------------------- pipeline strip -- */
-
-.pipeline {
-  display: block;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
-  padding: var(--gap-2) var(--gap-3);
-  scrollbar-width: thin;
-  scrollbar-color: var(--line) transparent;
-}
-
-.pipeline::-webkit-scrollbar {
-  height: 8px;
-}
-
-.pipeline::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.pipeline::-webkit-scrollbar-thumb {
-  background: var(--line);
-  border-radius: var(--r-sm);
-}
-
-.pipeline-track {
-  display: flex;
-  align-items: center;
-  gap: var(--gap-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  width: max-content;
-  min-width: 100%;
-  white-space: nowrap;
-  font-family: var(--mono);
-  font-size: var(--t-sm);
-  line-height: 1.5;
-}
-
-.pipeline-step {
-  display: flex;
-  align-items: center;
-  gap: var(--gap-1);
-}
-
-.pipeline-stage {
-  color: var(--txt-dim);
-}
-
-.pipeline-dot,
-.pipeline-arrow {
-  color: var(--txt-dim);
-}
-
-.pipeline-ms,
-.pipeline-detail {
-  color: var(--txt);
-}
-
-/* Tabular figures so the millisecond column does not jitter between searches. */
-.pipeline-ms {
-  font-variant-numeric: tabular-nums;
-}
-
-/* Pending: named, but not yet measured. Never shows a number. */
-.pipeline-step--pending .pipeline-stage {
-  color: var(--gated-out);
-}
-
-/* Pulses only while a request is actually in flight. At rest the placeholders
- * sit still — they are a label for the bar, not a claim of work happening. */
-.pipeline-step--waiting {
-  animation: pipeline-pulse 1.4s ease-in-out infinite;
-}
-
-@keyframes pipeline-pulse {
-  50% {
-    opacity: 0.45;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .pipeline-step--waiting {
-    animation: none;
-  }
-}
-
-/* ------------------------------------------------------- divergence panel -- */
-
-.divergence {
-  display: grid;
-  gap: var(--gap-3);
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  padding: var(--gap-4);
-}
-
-.divergence-row {
-  display: grid;
-  grid-template-columns: max-content max-content minmax(0, 1fr);
-  align-items: baseline;
-  column-gap: var(--gap-2);
-  row-gap: var(--gap-1);
-}
-
-.divergence-arrow {
-  color: var(--txt-dim);
-}
-
-/* Geometry: muted. It has an opinion, not authority. */
-.divergence-geometry .divergence-body {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: var(--gap-2);
-  min-width: 0;
-  font-family: var(--sans);
-  font-size: var(--t-sm);
-  color: var(--geometry);
-}
-
-.divergence-name {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.divergence-distance,
-.divergence-box {
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-  font-size: var(--t-sm);
-  color: var(--geometry);
-}
-
-/* Reasoning: bright and larger. It decides. */
-.divergence-answer {
-  margin: 0;
-  font-family: var(--sans);
-  font-size: var(--t-lg);
-  line-height: 1.45;
-  color: var(--reasoning);
-}
-
-.divergence-answer--pending {
-  color: var(--txt-dim);
-  font-size: var(--t-lg);
 }
 
 /* -------------------------------------------------------- attribute list -- */
@@ -268,9 +119,12 @@
 /* --------------------------------------------------------------- inspector -- */
 
 .inspector {
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
+  background: var(--glass-fill);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  border: 1px solid var(--glass-border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--glass-shadow);
   overflow: hidden;
 }
 

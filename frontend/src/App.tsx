@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 
+import { ChatPanel } from "@/components/ChatPanel";
 import { ColorByPicker } from "@/components/ColorByPicker";
-import { DivergencePanel } from "@/components/DivergencePanel";
 import { Inspector } from "@/components/Inspector";
-import { PipelineStrip } from "@/components/PipelineStrip";
 import { Projector } from "@/components/Projector";
-import { GooeyInput } from "@/components/ui/gooey-input";
-import { fetchItems, search } from "@/lib/api";
+import { chat, fetchItems } from "@/lib/api";
+import { appendAssistantTurn, appendUserTurn, turnsToMessages, type ChatTurn } from "@/lib/chat";
 import type { ColorMode, ProjectorItem } from "@/lib/scene";
-import type { Item, ItemsItem, ProjectionMeta, SearchResponse } from "@/types";
+import type { ChatResponse, Item, ItemsItem, ProjectionMeta } from "@/types";
 import "@/styles/tokens.css";
 import "@/styles/app.css";
 
@@ -57,11 +56,12 @@ export function App() {
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [colorMode, setColorMode] = useState<ColorMode>("box");
   const [selectedItem, setSelectedItem] = useState<Item | null>(null);
-  const [searchResponse, setSearchResponse] = useState<SearchResponse | null>(null);
+  const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const [chatResponse, setChatResponse] = useState<ChatResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [query, setQuery] = useState("");
+  const [draft, setDraft] = useState("");
 
   // The map renders populated before any search — the app's resting state is
   // your inventory, sitting in space.
@@ -84,23 +84,29 @@ export function App() {
     };
   }, []);
 
-  const handleSearch = useCallback(
+  const handleSend = useCallback(
     (e: FormEvent<HTMLFormElement>) => {
       e.preventDefault();
-      const q = query.trim();
-      if (!q) return;
+      const text = draft.trim();
+      if (!text) return;
+      const nextTurns = appendUserTurn(turns, text);
+      setTurns(nextTurns);
+      setDraft("");
       setLoading(true);
       setError(null);
-      search(q)
-        .then((resp) => setSearchResponse(resp))
-        // A failed search renders --miss and leaves the map exactly as it
-        // was — never blank the view on a search error.
+      chat(turnsToMessages(nextTurns))
+        .then((resp) => {
+          setChatResponse(resp);
+          setTurns((current) => appendAssistantTurn(current, resp));
+        })
+        // A failed turn renders --miss and leaves the map exactly as it
+        // was — never blank the view or drop the turn already in the transcript.
         .catch((err: unknown) => {
-          setError(err instanceof Error ? err.message : "Search failed.");
+          setError(err instanceof Error ? err.message : "Chat request failed.");
         })
         .finally(() => setLoading(false));
     },
-    [query],
+    [draft, turns],
   );
 
   const handleSelectItem = useCallback((item: ProjectorItem | null) => {
@@ -115,13 +121,13 @@ export function App() {
   // A live search's results[] cover the whole inventory (not just the fill),
   // carrying distance/in_fill the resting state doesn't have — swap to it
   // wholesale rather than merging, so in_fill dimming works.
-  const projectorItems: ProjectorItem[] = searchResponse
-    ? searchResponse.results
+  const projectorItems: ProjectorItem[] = chatResponse
+    ? chatResponse.results
     : inventoryProjectorItems;
 
   const neighbourIds = useMemo(
-    () => (searchResponse ? searchResponse.results.filter((r) => r.in_fill).map((r) => r.id) : []),
-    [searchResponse],
+    () => (chatResponse ? chatResponse.results.filter((r) => r.in_fill).map((r) => r.id) : []),
+    [chatResponse],
   );
 
   return (
@@ -138,17 +144,6 @@ export function App() {
           colorMode={colorMode}
           onSetColorMode={setColorMode}
         />
-        {/* GooeyInput exposes no onSubmit/onKeyDown of its own — Enter inside
-            its <input type="search"> relies on the browser's default
-            single-input form submission, which is why it's wrapped in a
-            <form> here rather than wired directly. */}
-        <form className="app-search" onSubmit={handleSearch}>
-          <GooeyInput
-            value={query}
-            onValueChange={setQuery}
-            placeholder="Ask about your stuff…"
-          />
-        </form>
       </header>
 
       {error && (
@@ -160,7 +155,7 @@ export function App() {
       <main className="app-projector">
         <Projector
           items={projectorItems}
-          queryXyz={searchResponse ? searchResponse.query_xyz : null}
+          queryXyz={chatResponse ? chatResponse.query_xyz : null}
           neighbourIds={neighbourIds}
           activeTag={activeTag}
           colorMode={colorMode}
@@ -169,34 +164,18 @@ export function App() {
       </main>
 
       <footer className="app-footer">
-        {/* DivergencePanel and PipelineStrip are scaffolding for a search that
-            has happened — at rest (no query ever run) they have nothing to
-            report and rendering them anyway reads as broken UI ("answer by
-            reasoning →" with nothing after the arrow). Mount them the moment
-            a search is INITIATED (loading true), not only once the response
-            lands: hitting search is the user's signal that they want to see
-            the pipeline work, and the existing pending/placeholder logic in
-            both components already knows how to show that in-flight state.
-            Waiting for searchResponse would mean staring at nothing for
-            however long the request takes, which fights the whole point of
-            showing progressive, real-measured work. Once mounted, a panel
-            stays mounted for the rest of the session (searchResponse persists
-            after loading ends) — nothing here un-mounts on a later idle tick. */}
-        {(loading || searchResponse) && (
-          <DivergencePanel
-            geometryNearest={searchResponse?.geometry_nearest ?? null}
-            answer={searchResponse?.answer ?? ""}
-            loading={loading}
-          />
-        )}
-        {(loading || searchResponse) && (
-          <PipelineStrip steps={searchResponse?.pipeline ?? []} loading={loading} />
-        )}
+        <ChatPanel
+          turns={turns}
+          loading={loading}
+          value={draft}
+          onValueChange={setDraft}
+          onSubmit={handleSend}
+        />
         <Inspector
           item={selectedItem}
-          promptSent={searchResponse?.prompt_sent ?? null}
+          promptSent={chatResponse?.prompt_sent ?? null}
           projection={projection}
-          error={searchResponse?.error ?? null}
+          error={chatResponse?.error ?? null}
           open={inspectorOpen}
           onToggle={() => setInspectorOpen((open) => !open)}
         />
