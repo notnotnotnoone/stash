@@ -11,6 +11,7 @@
 
 import * as THREE from "three"
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js"
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js"
 
 import type { Item } from "@/types"
 
@@ -395,10 +396,36 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+  // Filmic tone mapping is what makes a lit sphere's highlight roll off into
+  // its midtones smoothly instead of clipping straight to a flat white disc —
+  // without it, PBR highlights look like a paper cutout even with correct
+  // lighting. scene.background is a flat Color (not a lit material), so it's
+  // written directly as the clear colour and bypasses this entirely — the
+  // page's --bg/--panel tokens still render as their exact hex, unshifted.
+  renderer.toneMapping = THREE.ACESFilmicToneMapping
+  renderer.toneMappingExposure = 1.1
 
   const controls = new OrbitControls(camera, canvas)
   controls.enableDamping = true
   controls.dampingFactor = 0.08
+
+  // --- image-based lighting -----------------------------------------------------
+  // The single biggest lever for "reads as a real ball, not a flat circle,
+  // even standing still": a specular highlight that moves across the surface
+  // with real reflected structure, not just a diffuse light/dark gradient.
+  // Direct lights alone can't give MeshStandardMaterial that — PBR specular
+  // wants an environment to reflect. RoomEnvironment is three.js's own
+  // built-in neutral studio-lighting rig (soft box lights in a room, all
+  // 0xffffff/black — see its source), baked once into a PMREM and assigned to
+  // scene.environment for image-based lighting. This is the same "instrument
+  // light source, not a themed surface" carve-out the key/ambient lights
+  // already use below: nothing here is an invented design-token colour.
+  const pmremGenerator = new THREE.PMREMGenerator(renderer)
+  const roomEnvironment = new RoomEnvironment()
+  const envRenderTarget = pmremGenerator.fromScene(roomEnvironment, 0.04)
+  scene.environment = envRenderTarget.texture
+  roomEnvironment.dispose()
+  pmremGenerator.dispose()
 
   // --- lighting ---------------------------------------------------------------
   // PointsMaterial never shaded, which is why every dot used to read as a flat
@@ -408,31 +435,21 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   // shadowed underside — "lit from overhead" is the ask, not "lit from
   // somewhere."
   //
-  // Two failed attempts before this one: (1) identical white/white hemisphere
-  // sky/ground collapsed the fill to flat ambient, no gradient at all; (2)
-  // giving the hemisphere a sky/ground split and cranking the key light to
-  // dominate fixed that but introduced a worse bug — the hemisphere's ground
-  // argument was `bg`, the *page* background. In light mode `bg` is pale, so
-  // the shadow side still got some fill and looked plausible. In dark mode
-  // `bg` is near-black, so the shadow side got ~zero light from either
-  // source and every sphere rendered as a hard-edged half-lit/half-black
-  // disc instead of a gradient — a theme-dependent bug the light-mode-only
-  // screenshot that "verified" attempt (2) never had a chance to catch.
-  //
-  // Fixed by decoupling "is there a floor under the shadow side" from theme
-  // background entirely: a flat AmbientLight gives every point on every
-  // sphere a fixed minimum illumination regardless of face normal or which
-  // theme is active, so the shadow side is always a dim, muted version of
-  // the sphere's own colour — never true black. The hemisphere light still
-  // contributes a directional sky/ground tint on top of that floor, and the
-  // key light is toned down from the previous attempt so it no longer blows
-  // past the material's shading range and produces a near-binary cutoff.
-  // Ambient's colour argument stays omitted for the same reason the key
-  // light's does: three.js defaults it to white, which is the instrument's
-  // light source, not a themed surface.
-  scene.add(new THREE.AmbientLight(undefined, 0.42))
-  scene.add(new THREE.HemisphereLight(skyColor, bg, 0.3))
-  const keyLight = new THREE.DirectionalLight(undefined, 1.1)
+  // Prior attempts: (1) identical white/white hemisphere sky/ground collapsed
+  // the fill to flat ambient, no gradient at all; (2) a sky/ground split plus
+  // a dominant key light fixed that but the hemisphere's ground argument was
+  // `bg`, the *page* background — near-black in dark mode, so the shadow side
+  // got ~zero light and every sphere rendered as a hard-edged half-lit/half-
+  // black disc, a theme-dependent bug a light-mode-only screenshot couldn't
+  // catch; (3) a flat AmbientLight fixed the black terminator but the result
+  // was still a plain diffuse gradient with no specular structure — good
+  // enough to prove it's lit, not good enough to read as a real 3D ball at
+  // rest. The IBL environment above supplies that; the direct lights below
+  // now mainly carry the overhead key-light directionality on top of it,
+  // so their intensities are lower than attempt (3)'s.
+  scene.add(new THREE.AmbientLight(undefined, 0.12))
+  scene.add(new THREE.HemisphereLight(skyColor, bg, 0.2))
+  const keyLight = new THREE.DirectionalLight(undefined, 1.0)
   // Dominantly overhead (+Y), with only a slight lean so the highlight isn't
   // perfectly dead-centre on every sphere. x/z are small relative to y on
   // purpose — this is what makes the light read as "from above" rather than
@@ -460,8 +477,12 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   // + setColorAt) is a separate mechanism (USE_INSTANCING_COLOR) that three.js
   // enables automatically once `instanceColor` exists, with no material flag
   // needed at all.
+  // roughness 0.35 (down from 0.6): tight enough to show a real specular
+  // highlight from the IBL environment above instead of a broad, dim smear.
+  // metalness stays low — these are meant to read as smooth painted/plastic
+  // balls, not chrome.
   const pointsMaterial = new THREE.MeshStandardMaterial({
-    roughness: 0.6,
+    roughness: 0.35,
     metalness: 0.05,
   })
   // A second, invisible mesh with a larger radius purely for raycasting (see
@@ -835,6 +856,7 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
     canvas.removeEventListener("pointerleave", onPointerLeave)
     canvas.removeEventListener("click", onClick as EventListener)
     controls.dispose()
+    envRenderTarget.dispose()
     sphereGeometry.dispose()
     pointsMaterial.dispose()
     pickGeometry.dispose()
