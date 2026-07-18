@@ -398,7 +398,7 @@
   <div class="eyebrow">Stash —— 大白话版</div>
   <h1>你早就有一个了，就在某个箱子里。</h1>
   <p class="standfirst">
-    Stash 记得你收进箱子里的一切，而且它可以对你说"没有"。
+    Stash 和你聊天，帮你翻箱倒柜。但它从不瞎编——只会指名道姓地说出真正存在的东西。
     下面讲讲它到底是怎么运作的，不谈代码。
   </p>
 </header>
@@ -415,10 +415,10 @@
     然后你找到了原来那个。通常是在找别的东西的时候。
   </p>
   <p>
-    Stash 就是为那一个瞬间存在的：<strong>我是不是已经有这个了？</strong>你在把箱子
-    放上去之前拍张照，Stash 就会把里面的东西记下来。之后你用大白话问它一个问题，它
-    就会回答——包括，在确实如此的时候，那个不花你一分钱的答案：<em>没有，你没有那个
-    东西。</em>
+    Stash 就是为多轮对话而生的。你给箱子拍张照，它记下里面的东西。之后你可以问它
+    很多问题——<strong>我有没有这个？</strong>、<strong>我缺什么？</strong>、<strong>
+    我的露营装备都在哪？</strong>它会和你聊天，一边翻箱倒柜。但这种聊天是有底线的：
+    <em>Stash 从不编造物品</em>。要说你有什么，它必须在箱子里指出真实存在的一件东西。
   </p>
 
   <h2>把一个箱子收进来</h2>
@@ -499,32 +499,14 @@
   </p>
 
   <div class="breakout">
-    <div class="figure">
-      <div class="cap">图1 —— 什么会进入地图，什么不会</div>
-      <div class="mermaid-host">
-<pre class="mermaid">
-%%{init: {'theme':'base','themeVariables':{'fontFamily':'ui-sans-serif, system-ui, sans-serif','fontSize':'14px','primaryColor':'#171B24','primaryTextColor':'#E6EAF2','primaryBorderColor':'#252B38','lineColor':'#5A6478','textColor':'#E6EAF2','mainBkg':'#171B24','edgeLabelBackground':'#12151C','background':'#0A0C11'}}}%%
-flowchart TD
-    item["箱子里的一件衬衫"]
-    item --> sure["我们确定的信息<br/>"衬衫"·绿色·溢出痕迹"]
-    item --> shaky["我们在猜测的信息<br/>一个logo，也许是"Shell""]
-    item --> yours["你自己给它的称呼<br/>你的标签：衣物、有损坏"]
-
-    sure --> map(["它在地图上的位置"])
-    shaky -.->|"保留在记录中，<br/>AI 会读取它——<br/>但绝不会移动这个点"| record["书面记录"]
-    yours -.->|"故意被排除在外——<br/>否则地图只会<br/>显示你自己贴的标签"| record
-    sure --> record
-
-    record --> ai(["当你提问时，<br/>AI 会读取全部内容"])
-
-    classDef inmap fill:#0F2A1C,stroke:#2ED47A,stroke-width:1.5px,color:#E6EAF2
-    classDef notmap fill:#1A1D26,stroke:#5A6478,stroke-width:1.5px,color:#7E89A0
-    classDef out fill:#12151C,stroke:#FF4D8F,stroke-width:1.5px,color:#E6EAF2
-    class sure,map inmap
-    class shaky,yours notmap
-    class ai,record out
-</pre>
-      </div>
+    <div class="panel">
+      <div class="panel-label">一件衬衫的信息，各自去了哪儿</div>
+      <ul class="plain">
+        <li><strong>我们确定的信息</strong>（"衬衫"·绿色·溢出痕迹）——写进书面记录，并决定它在地图上的位置。</li>
+        <li><strong>我们在猜测的信息</strong>（一个 logo，也许是"Shell"）——保留在书面记录里，AI 提问时会读到它，但绝不会移动地图上的这个点。</li>
+        <li><strong>你自己给它的称呼</strong>（你的标签：衣物、有损坏）——故意被排除在外，既不进书面记录，也不影响地图，否则地图只会显示你自己贴的标签。</li>
+        <li>你提问时，AI 会读取书面记录里的全部内容。</li>
+      </ul>
     </div>
   </div>
 
@@ -653,29 +635,16 @@ flowchart TD
   </ol>
 
   <div class="breakout">
-    <div class="figure">
-      <div class="cap">图2 —— 一次提问，从头到尾</div>
-      <div class="mermaid-host">
-<pre class="mermaid">
-%%{init: {'theme':'base','themeVariables':{'fontFamily':'ui-sans-serif, system-ui, sans-serif','fontSize':'14px','primaryColor':'#171B24','primaryTextColor':'#E6EAF2','primaryBorderColor':'#252B38','lineColor':'#5A6478','textColor':'#E6EAF2','mainBkg':'#171B24','edgeLabelBackground':'#12151C','background':'#0A0C11'}}}%%
-flowchart TD
-    q["你："我有螺丝刀吗？""]
-    q --> place["你的问题在地图上获得了一个位置"]
-    place --> sweep["剔除明显不相关的东西<br/>（皮划艇、大象）"]
-    sweep --> nothing{"还有什么<br/>值得看的吗？"}
-    nothing -->|"没有"| fastno(["「没有。」<br/>瞬间给出，且免费——<br/>AI 甚至都没被问到"])
-    nothing -->|"有"| hand["把能装下的都交给 AI<br/>约130件，而不是前5件"]
-    hand --> think["AI 读完这一整批。<br/>默认答案是"没有"。<br/>回答"有"就必须指名道姓。"]
-    think --> ans(["答案，外加一张<br/>箱子确切位置的照片"])
-
-    classDef you fill:#12151C,stroke:#FF4D8F,stroke-width:1.5px,color:#E6EAF2
-    classDef work fill:#171B24,stroke:#252B38,stroke-width:1.5px,color:#E6EAF2
-    classDef out fill:#0F2A1C,stroke:#2ED47A,stroke-width:1.5px,color:#E6EAF2
-    class q,ans you
-    class place,sweep,hand,think work
-    class fastno,ans out
-</pre>
-      </div>
+    <div class="panel">
+      <div class="panel-label">"我有螺丝刀吗？"——从提问到答案</div>
+      <ul class="plain">
+        <li>你的问题在地图上获得了一个位置。</li>
+        <li>剔除明显不相关的东西（皮划艇、大象）。</li>
+        <li>还有什么值得看的吗？——<strong>没有</strong>：立刻回答"没有"，瞬间给出且免费，AI 甚至都没被问到。</li>
+        <li><strong>有</strong>：把能装下的都交给 AI，约 130 件，而不是前 5 件。</li>
+        <li>AI 读完这一整批。默认答案是"没有"；回答"有"就必须指名道姓。</li>
+        <li>给出答案，外加一张箱子确切位置的照片。</li>
+      </ul>
     </div>
   </div>
 
@@ -751,7 +720,7 @@ flowchart TD
   </div>
   <div>
     本页面上的每一个数字都是对真实库存的实测结果，并非示意。这里还有一份
-    <a href="https://claude.ai/code/artifact/21cb6ab5-cd89-46fe-87ca-4eed061e89a7">技术版</a>，
-    包含完整架构、数据结构，以及七张详细流程图。
+    <a href="./ARCHITECTURE.zh.md">技术版</a>，
+    包含完整架构、数据结构，以及每个环节背后的实测依据。
   </div>
 </footer>

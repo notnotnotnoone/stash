@@ -1,32 +1,39 @@
 # Stash — Architecture
 
-Stash is a personal AI inventory tool for physical storage boxes (attic, shed). It exists to
-answer one question well: **"do I already own this?"**
+Stash is a personal AI inventory tool for physical storage boxes (attic, shed). It exists for
+one core capability: **multi-turn conversation grounded in physical reality**. The user can ask
+open-ended questions ("what am I missing?"), and Stash can explore their inventory conversationally.
+But Stash never invents—it only names items that actually exist.
 
 The interesting thing about Stash is what it *doesn't* do. It does not use embeddings to
 retrieve. It has no top-k, no relevance threshold, no attribute filter. Those were all removed
 deliberately, because measurement showed each one was a fix for a problem the previous one
 created. Embeddings here are **the map you look at**; the LLM does **all** of the deciding.
 
+**v3 replaces `/search` (single yes/no query) with `/chat` (multi-turn conversation).** Every
+turn embeds and fills only the latest user message; prior turns ride along without re-processing,
+keeping token cost roughly linear in turn count. The LLM answer is open-ended, but still grounded:
+it must name a specific item candidate to claim the user owns something.
+
 Every surprising decision below is sourced from [`OVERHAUL_PLAN.md`](../OVERHAUL_PLAN.md) (which
 records the measurements that drove them), the pinned contract at
-[`.superpowers/sdd/v2-contract.md`](../.superpowers/sdd/v2-contract.md), or code comments. Where
+[`.superpowers/sdd/v3-contract.md`](../.superpowers/sdd/v3-contract.md), or code comments. Where
 the code and the plan disagree, this document follows the code and says so.
-
-> **Branch note (`v2-projector`).** `stash/clustering.py`, `GET /items`, and the projection
-> fingerprint cache landed under
-> [`.superpowers/sdd/v2-task-3b-brief.md`](../.superpowers/sdd/v2-task-3b-brief.md) and are
-> described here as code on disk today, along with everything else.
 
 ---
 
-## 1. System overview — two processes, one file
+## 1. System overview — two processes, one file, one `POST /chat` endpoint
 
 Stash is two programs that never talk to each other. They share exactly one thing: a SQLite file.
 
 **Ingestion** runs inside Claude Desktop. You photograph a box, Claude Desktop does the vision
 analysis, and it calls `mcp_server.py` over stdio to persist the result. **Query** is a FastAPI
-app you open in a browser. It reads the same file.
+web app you open in a browser. It reads the same file and serves a single POST endpoint: `/chat`.
+
+**`POST /chat`** accepts a `{messages: [{role, content}]}` payload (like Claude API messages).
+The frontend owns session history and resends the full transcript with each turn. The endpoint
+embeds and fills only the latest user message; prior turns ride along as plain `{role, content}`
+without re-processing, so token growth stays ~linear in turn count rather than quadratic.
 
 This split is not incidental — it's the reason for one of the odder decisions in the codebase
 (see §6).
@@ -83,11 +90,14 @@ Both processes call `stash.db.init_db()` on startup; it's idempotent. `init_db` 
 migration tripwire — if it finds a `category` column it raises rather than limping along, because
 `category` is the v1 schema that tags replaced.
 
-**FlexRouter** fronts several LLM providers and fails over silently between them. That silence is
-why the response reports which model actually served the request: per `OVERHAUL_PLAN.md`
-measurement 5, Groq's 6,000 TPM can't fit a single 4k-token inventory prompt, Cerebras (60k TPM)
-gives ~10 queries/min, and Google (1M TPM) is effectively unlimited. Which provider you landed on
-changes what you experience, so the UI shows it.
+**FlexRouter** (a proprietary tool) fronts several LLM providers, routing requests and failing
+over silently between them based on availability and rate limits. That silence is why the `/chat`
+response always reports which model actually served the request in the `pipeline[reason].detail`
+field. Per `OVERHAUL_PLAN.md` measurement 5: Groq's 6,000 TPM can't sustain a single 4k-token
+inventory prompt; Cerebras (60k TPM) reaches ~10 queries/min capacity; Google (1M TPM) is
+effectively unlimited for this workload. Which provider you land on changes latency and throughput,
+so the UI exposes it. If every provider fails, the endpoint returns an explicit refusal: *"I can't
+answer that right now — the reasoning model is unreachable. I won't guess from search distance alone."*
 
 ---
 
@@ -264,11 +274,12 @@ Attribute *keys* are dropped from the vector even when the value passes — `emb
 
 ---
 
-## 4. The `/search` pipeline
+## 4. The `/chat` pipeline (per-turn)
 
-The heart of the system. Read `web_app.py`'s module docstring first — it states the thesis: v2
-replaces top-k retrieval with a token-budget fill, because top-k "measurably buries the right
-answer."
+The heart of the system. Every `/chat` request runs a fresh embedding/fill/project pipeline
+against the latest user message only. Read `web_app.py`'s module docstring first — it explains
+the progression: v2 replaced top-k with token-budget fill; v3 added multi-turn conversation
+while keeping that same fill logic per-turn.
 
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'fontFamily':'ui-sans-serif, system-ui, sans-serif','fontSize':'15px','primaryColor':'#eef2f8','primaryTextColor':'#0f172a','primaryBorderColor':'#64748b','lineColor':'#475569','textColor':'#0f172a','mainBkg':'#eef2f8','secondaryColor':'#f1f5f9','tertiaryColor':'#f8fafc','clusterBkg':'#f8fafc','clusterBorder':'#cbd5e1','edgeLabelBackground':'#ffffff','background':'#ffffff'}}}%%
@@ -441,10 +452,15 @@ still say no.
 
 ### The LLM decides, not the distance
 
-`SYSTEM_PROMPT` encodes the whole philosophy:
+`SYSTEM_PROMPT` encodes the whole philosophy. In v3 (multi-turn), the answer is open-ended
+("what am I missing?", "where's my stuff?"), but still grounded in the candidates:
 
-- **"Default to NO."** Yes requires naming one specific matching item. "A box of screws is not a
-  screwdriver, a phone case is not a phone." *"Do not hedge toward yes just to be helpful."*
+- **Ground truth in candidates.** The model can only claim the user owns something if it names
+  a specific candidate from the fill. "A box of screws is not a screwdriver, a phone case is
+  not a phone." *"Do not hedge toward a positive claim just to be helpful."*
+- **Compare items, summarize gaps.** For questions like "what am I missing?" or "what have I got
+  in the camping category?", ground the answer in what is and is not in the candidate list.
+  Never invent items that aren't there.
 - Distances are passed to the model (`d=0.62` on each line) as **evidence, not proof**: "a close
   distance means the item's recorded description resembles the query in wording, not that it is the
   item. A far distance doesn't rule an item out either."
@@ -455,6 +471,16 @@ still say no.
 Note `serialize_item` sends **every** attribute including sub-gate ones, with confidences. Its
 docstring: *"the gate shapes the vector, not what the model is allowed to read."* The 0.60 "Shell"
 logo is invisible to the geometry and fully visible to the model.
+
+**Response shape.** The `/chat` response includes:
+- `answer`: the LLM's open-ended text (no longer constrained to yes/no)
+- `query_xyz`: the query's 3D position on the projector
+- `geometry_nearest`: single closest item (display only, never gates decisions)
+- `results`: all items in the fill, with xyz coords and cluster
+- `pipeline`: timing breakdown [embed, fill, project, reason]
+- `prompt_sent`: the exact text sent to the LLM (query + serialized candidates)
+- `location_photo`: box location photo for positive matches (or null if model unreachable)
+- `error`: if all LLM providers failed, the exception type; else null
 
 ---
 
@@ -762,9 +788,8 @@ used by earlier reviews still resolves.
     anything on screen after a search) and confirmed by the whole-branch final review as the one
     real functional gap on the branch. `_serialize_results` now takes a `cluster_by_id` map built
     the same way `GET /items` already builds one — `dict(zip(proj["ids"], proj["clusters"]))` —
-    and `Item` in `types.ts` carries `cluster: number | null`. No frontend logic changed:
-    `App.tsx` already passed `searchResponse.results` straight through as `ProjectorItem[]`, so a
-    populated `cluster` just started arriving where `undefined` did before.
+    and `Item` in `types.ts` carries `cluster: number | null`. v3 carries this forward: `/chat`
+    returns `results[]` with cluster included, no different from the v2 fix.
 
 **Outstanding — worth a look:**
 
