@@ -5,6 +5,10 @@ import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // .hdr isn't one of Vite's built-in binary-asset extensions, so without
+  // this it tries to parse the projector's studio-lighting environment map
+  // (lib/scene.ts) as UTF-8 source and fails on the raw Radiance bytes.
+  assetsInclude: ["**/*.hdr"],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

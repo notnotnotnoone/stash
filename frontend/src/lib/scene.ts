@@ -11,9 +11,10 @@
 
 import * as THREE from "three"
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js"
-import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js"
+import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js"
 
 import type { Item } from "@/types"
+import studioEnvUrl from "@/assets/studio-env.hdr"
 
 // ---------------------------------------------------------------------------
 // Types
@@ -414,18 +415,38 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   // even standing still": a specular highlight that moves across the surface
   // with real reflected structure, not just a diffuse light/dark gradient.
   // Direct lights alone can't give MeshStandardMaterial that — PBR specular
-  // wants an environment to reflect. RoomEnvironment is three.js's own
-  // built-in neutral studio-lighting rig (soft box lights in a room, all
-  // 0xffffff/black — see its source), baked once into a PMREM and assigned to
-  // scene.environment for image-based lighting. This is the same "instrument
-  // light source, not a themed surface" carve-out the key/ambient lights
-  // already use below: nothing here is an invented design-token colour.
+  // wants an environment to reflect.
+  //
+  // First attempt used three.js's built-in RoomEnvironment, a synthetic
+  // procedural room of flat emissive boxes — geometrically correct IBL, but
+  // a made-up scene reflects as one: flat, artificial-looking highlights.
+  // This uses a real captured environment instead: studio_small_03, one of
+  // Poly Haven's CC0 HDRIs, served from the pmndrs/drei-assets CDN — the
+  // same file @react-three/drei's `<Environment preset="studio">` loads, a
+  // premade asset rather than a hand-built approximation, and what most
+  // three.js product-shot work actually reaches for. Neutral studio
+  // lighting, not a themed colour, same carve-out as the direct lights below.
+  //
+  // Loading is async (RGBELoader fetches the file), so the scene starts with
+  // just the direct light rig below and gets the environment applied once it
+  // arrives — `disposed` guards against assigning to a context that's
+  // already been torn down (route change, hot reload) before the fetch
+  // finished.
+  let disposed = false
   const pmremGenerator = new THREE.PMREMGenerator(renderer)
-  const roomEnvironment = new RoomEnvironment()
-  const envRenderTarget = pmremGenerator.fromScene(roomEnvironment, 0.04)
-  scene.environment = envRenderTarget.texture
-  roomEnvironment.dispose()
-  pmremGenerator.dispose()
+  new RGBELoader().load(studioEnvUrl, (hdrTexture) => {
+    if (disposed) {
+      hdrTexture.dispose()
+      pmremGenerator.dispose()
+      return
+    }
+    const envRenderTarget = pmremGenerator.fromEquirectangular(hdrTexture)
+    scene.environment = envRenderTarget.texture
+    hdrTexture.dispose()
+    pmremGenerator.dispose()
+    envTexture = envRenderTarget.texture
+  })
+  let envTexture: THREE.Texture | null = null
 
   // --- lighting ---------------------------------------------------------------
   // PointsMaterial never shaded, which is why every dot used to read as a flat
@@ -850,13 +871,14 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   function dispose() {
     // A leaked context survives every hot reload and eventually takes the tab
     // with it. This is the real hazard at 300 points, not framerate.
+    disposed = true
     cancelAnimationFrame(frame)
     observer.disconnect()
     canvas.removeEventListener("pointermove", onPointerMove)
     canvas.removeEventListener("pointerleave", onPointerLeave)
     canvas.removeEventListener("click", onClick as EventListener)
     controls.dispose()
-    envRenderTarget.dispose()
+    envTexture?.dispose()
     sphereGeometry.dispose()
     pointsMaterial.dispose()
     pickGeometry.dispose()
