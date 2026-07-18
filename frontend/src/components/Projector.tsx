@@ -29,6 +29,11 @@ export interface ProjectorProps {
   activeTag: string | null
   /** "box" colours by box_id; "cluster" colours by emergent cluster. */
   colorMode: ColorMode
+  /** Not read for any positioning/colour logic here — passed through purely
+   *  so the effect below has something to depend on. The scene's own colours
+   *  come from tokens.css via `data-theme` on <html>, which this prop
+   *  mirrors; see the effect for why that mirroring has to exist at all. */
+  theme: "light" | "dark"
   onSelectItem: (item: ProjectorItem | null) => void
 }
 
@@ -44,6 +49,7 @@ export function Projector({
   neighbourIds,
   activeTag,
   colorMode,
+  theme,
   onSelectItem,
 }: ProjectorProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -82,6 +88,15 @@ export function Projector({
   useEffect(() => {
     sceneRef.current?.setQuery(queryXyz, neighbourIds)
   }, [queryXyz, neighbourIds])
+
+  // setItems already re-reads every colour token on every call (see
+  // scene.ts), but the effect above only calls it when items/colorMode/
+  // activeTag/queryXyz change — none of which the theme toggle touches. This
+  // effect is what actually connects "the user flipped the theme" to "the
+  // scene re-reads tokens.css," via refreshTheme.
+  useEffect(() => {
+    sceneRef.current?.refreshTheme()
+  }, [theme])
 
   return (
     <div style={{ position: "relative", width: "100%", height: "100%", background: "var(--bg)" }}>

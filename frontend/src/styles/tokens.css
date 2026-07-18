@@ -7,8 +7,10 @@
  * Register: v3 moves the committed default from the dark "oscilloscope in a
  * shed" instrument look to a light, liquid-glass shell — frosted white panels
  * (topbar, chat panel, inspector) floating over the projector's point cloud,
- * which now sits on a pale ground instead of near-black. No light/dark toggle
- * exists; this is the one committed world, not a secondary alternate.
+ * which now sits on a pale ground instead of near-black. The dark theme is a
+ * real, reachable alternate again (see the topbar toggle in App.tsx) rather
+ * than dead code — light is simply the default `:root`, dark is the
+ * `:root[data-theme="dark"]` override block below.
  */
 
 :root {
@@ -109,4 +111,75 @@
   --topbar-shadow:
     0 1px 0 rgba(255,255,255,0.6) inset,
     0 8px 24px rgba(30,38,64,0.06);
+}
+
+/* Dark theme — the restored "oscilloscope in a shed" instrument look, now a
+ * real reachable alternate via the topbar toggle (see App.tsx) rather than
+ * dead code. The palette below is not redesigned: it's the exact hex values
+ * the pre-v3 dark tokens.css shipped and validated (see
+ * .superpowers/sdd/old-dark-tokens.css), carried over unchanged.
+ *
+ * The v3 glass material (--glass-*, and the alpha-variant tokens below it)
+ * postdates that dark theme entirely — it was designed only against a pale
+ * ground. This block invents the dark counterpart: the same recipe (blur +
+ * saturate backdrop-filter, translucent fill, bright top edge, soft shadow),
+ * recoloured for glass floating over near-black instead of over white —
+ * dark translucent fill (based on --panel/--panel-2), a faint light-on-dark
+ * edge instead of a dark-on-light one, and a deeper, near-opaque shadow.
+ */
+:root[data-theme="dark"] {
+  --bg:         #0A0C11;
+  --bg-warm:    #120E0B;
+  --panel:      #12151C;
+  --panel-2:    #171B24;
+  --line:       #252B38;
+
+  --txt:        #E6EAF2;
+  --txt-dim:    #7E89A0;
+  --txt-bright: #FFFFFF;
+
+  --box-1:      #4D9AFF;
+  --box-2:      #2ED47A;
+  --box-3:      #F5A524;
+  --box-4:      #A855F7;
+  --box-5:      #06B6D4;
+
+  --hit:        #2ED47A;
+  --miss:       #F5555F;
+  --warn:       #F5A524;
+
+  --query:      #FF4D8F;
+
+  --geometry:   #7E89A0;
+  --reasoning:  #E6EAF2;
+
+  --gated-in:   #E6EAF2;
+  --gated-out:  #5A6478;
+
+  /* Glass material, recoloured for a dark ground. */
+  --glass-fill:      rgba(18,21,28,0.55);
+  --glass-fill-2:    rgba(23,27,36,0.72);
+  --glass-border:    rgba(255,255,255,0.10);
+  --glass-edge:      rgba(0,0,0,0.35);
+  --glass-shadow:
+    0 12px 40px rgba(0,0,0,0.55),
+    0 1px 1px rgba(255,255,255,0.06);
+
+  --scrollbar-thumb:     rgba(230,234,242,0.18);
+  --ink-border:          rgba(230,234,242,0.10);
+  --query-wash:          rgba(255,77,143,0.14);
+  --query-border:        rgba(255,77,143,0.35);
+  --query-glow:          rgba(255,77,143,0.45);
+  --panel-wash:          rgba(23,27,36,0.7);
+  --panel-focus:         rgba(23,27,36,0.85);
+  --panel-border-strong: rgba(37,43,56,0.9);
+  --turn-shadow:
+    0 1px 0 rgba(255,255,255,0.05) inset,
+    0 6px 18px rgba(0,0,0,0.35);
+
+  --box-1-wash:    rgba(77,154,255,0.16);   /* == var(--box-1) at 16% */
+  --box-4-wash:    rgba(168,85,247,0.12);   /* == var(--box-4) at 12% */
+  --topbar-shadow:
+    0 1px 0 rgba(255,255,255,0.04) inset,
+    0 8px 24px rgba(0,0,0,0.4);
 }

@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Moon, Sun } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+} from "react";
 
 import { ChatPanel } from "@/components/ChatPanel";
 import { ColorByPicker } from "@/components/ColorByPicker";
@@ -7,6 +15,15 @@ import { Projector } from "@/components/Projector";
 import { chat, fetchItems } from "@/lib/api";
 import { appendAssistantTurn, appendUserTurn, turnsToMessages, type ChatTurn } from "@/lib/chat";
 import type { ColorMode, ProjectorItem } from "@/lib/scene";
+import {
+  applyTheme,
+  persistTheme,
+  prefersDarkSystemTheme,
+  readStoredTheme,
+  resolveInitialTheme,
+  toggleTheme,
+  type Theme,
+} from "@/lib/theme";
 import type { ChatResponse, Item, ItemsItem, ProjectionMeta } from "@/types";
 import "@/styles/tokens.css";
 import "@/styles/app.css";
@@ -62,6 +79,28 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [draft, setDraft] = useState("");
+  // Resolved once, lazily, from localStorage or (failing that) the OS
+  // preference — see lib/theme.ts. Applied to <html> synchronously below
+  // (useLayoutEffect, not useEffect) so there's no flash of the wrong theme
+  // between first paint and the effect running.
+  const [theme, setTheme] = useState<Theme>(() =>
+    resolveInitialTheme(readStoredTheme(), prefersDarkSystemTheme()),
+  );
+
+  useLayoutEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme((current) => {
+      const next = toggleTheme(current);
+      // An explicit click always wins over the system preference from here
+      // on — persisting on every toggle (not just the first) is what makes
+      // that stick even if the user flips back and forth.
+      persistTheme(next);
+      return next;
+    });
+  }, []);
 
   // The map renders populated before any search — the app's resting state is
   // your inventory, sitting in space.
@@ -144,6 +183,15 @@ export function App() {
           colorMode={colorMode}
           onSetColorMode={setColorMode}
         />
+        <button
+          type="button"
+          className="theme-toggle"
+          aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+          title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+          onClick={handleToggleTheme}
+        >
+          {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+        </button>
       </header>
 
       {error && (
@@ -159,6 +207,7 @@ export function App() {
           neighbourIds={neighbourIds}
           activeTag={activeTag}
           colorMode={colorMode}
+          theme={theme}
           onSelectItem={handleSelectItem}
         />
       </main>

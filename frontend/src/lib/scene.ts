@@ -321,6 +321,14 @@ export interface SceneHandle {
     searchActive: boolean,
   ): void
   setQuery(queryXyz: readonly [number, number, number] | null, neighbourIds: readonly number[]): void
+  /** Re-reads every colour token from tokens.css and reapplies it to the
+   *  current scene — background, grid, box/cluster palette, query marker and
+   *  lines — without waiting for `setItems` to be called again with new data.
+   *  See its call site in Projector.tsx for why this exists: the theme
+   *  toggle changes `data-theme` on `<html>`, which no prop passed to
+   *  `setItems` reflects, so nothing would otherwise tell the scene to
+   *  re-read. */
+  refreshTheme(): void
   dispose(): void
 }
 
@@ -527,6 +535,13 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   let queryXyz: readonly [number, number, number] | null = null
   let neighbourIds: readonly number[] = []
   let cameraTarget: THREE.Vector3 | null = null
+  // The last args setItems was called with, kept only so refreshTheme can
+  // replay it verbatim — setItems already re-reads every token on every
+  // call (see the comment inside it), so a theme flip just needs something
+  // to trigger that call again with unchanged data.
+  let lastColorMode: ColorMode = "box"
+  let lastActiveTag: string | null = null
+  let lastSearchActive = false
 
   const raycaster = new THREE.Raycaster()
   const pointer = new THREE.Vector2()
@@ -603,6 +618,9 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
     searchActive: boolean,
   ) {
     current = items
+    lastColorMode = colorMode
+    lastActiveTag = activeTag
+    lastSearchActive = searchActive
     // Re-read every time: the theme can flip between calls, and tokens.css
     // defines a light world as well as a dark one.
     const themeStyles = getComputedStyle(canvas)
@@ -702,6 +720,16 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
     neighbourIds = nextNeighbours
     positionMarker()
     rebuildLines()
+  }
+
+  /** See the SceneHandle interface doc above for why this exists. Replays
+   *  the last setItems call verbatim on the current item set — setItems
+   *  already re-reads every colour token from tokens.css on every
+   *  invocation, so calling it again with unchanged data is what makes the
+   *  background, grid, palette, and query marker/lines pick up whatever
+   *  `data-theme` now resolves to. */
+  function refreshTheme() {
+    setItems(current, lastColorMode, lastActiveTag, lastSearchActive)
   }
 
   // --- picking --------------------------------------------------------------
@@ -812,5 +840,5 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
     renderer.dispose()
   }
 
-  return { setItems, setQuery, dispose }
+  return { setItems, setQuery, refreshTheme, dispose }
 }
