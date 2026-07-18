@@ -101,4 +101,12 @@
   --turn-shadow:
     0 1px 0 rgba(255,255,255,0.7) inset,
     0 6px 18px rgba(30,38,64,0.06);
+
+  /* Same alpha-variant pattern as above, for the app shell's own glass
+   * surfaces (topbar shadow, projector background wash). */
+  --box-1-wash:    rgba(47,125,224,0.10);   /* == var(--box-1) at 10% */
+  --box-4-wash:    rgba(139,63,224,0.08);   /* == var(--box-4) at 8% */
+  --topbar-shadow:
+    0 1px 0 rgba(255,255,255,0.6) inset,
+    0 8px 24px rgba(30,38,64,0.06);
 }

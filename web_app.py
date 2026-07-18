@@ -190,7 +190,7 @@ def _all_items() -> list[dict]:
 # {"fingerprint": (count, max_id), "ids": [...], "positions": ndarray, "meta": {...},
 #  "clusters": [...]}. Populated and read only through get_projection(). Not a per-request
 # cache: it lives for the process's lifetime, which is exactly the fix — project_items() (and,
-# at >=100 items, the UMAP fit it runs) used to refit on every /search call.
+# at >=100 items, the UMAP fit it runs) used to refit on every /chat call.
 _projection_cache: dict | None = None
 
 
@@ -230,7 +230,7 @@ def get_projection() -> dict:
     """Cached {ids, positions, meta, clusters, hit} for the whole inventory.
 
     Refits only when _db_fingerprint() has changed since the last call — otherwise returns the
-    cached positions/meta/clusters untouched. Both /search and GET /items go through this;
+    cached positions/meta/clusters untouched. Both /chat and GET /items go through this;
     neither calls project_items or cluster_items directly.
 
     Why a fingerprint rather than stash.projection.invalidate(): the MCP server that writes
@@ -238,7 +238,7 @@ def get_projection() -> dict:
     never be seen here. A DB fingerprint checked per request is correct across processes.
     invalidate() is left alone for tests to use directly.
 
-    "hit" tells callers whether this call paid for a refit, so the /search pipeline can report
+    "hit" tells callers whether this call paid for a refit, so the /chat pipeline can report
     it honestly (a UMAP refit at >=100 items takes seconds; a cache hit is ~1ms).
     """
     fingerprint = _db_fingerprint()
