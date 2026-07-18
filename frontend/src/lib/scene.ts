@@ -371,6 +371,11 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   const styles = getComputedStyle(canvas)
   const bg = new THREE.Color(resolveToken(styles, BG_TOKEN))
   const queryColor = new THREE.Color(resolveToken(styles, QUERY_TOKEN))
+  // Sky/ground for the hemisphere fill below — --panel (white) overhead,
+  // --bg (the pale ground the whole scene already sits on) from below. Not
+  // invented colours: both are tokens already in play elsewhere in this
+  // file, just aimed at a new use.
+  const skyColor = new THREE.Color(resolveToken(styles, "--panel"))
 
   const scene = new THREE.Scene()
   scene.background = bg
@@ -391,14 +396,28 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   // PointsMaterial never shaded, which is why every dot used to read as a flat
   // 2D disc regardless of camera angle. A lit material needs light: a soft
   // hemisphere fill so nothing is ever fully black, plus one directional key
-  // light off-axis so each sphere actually shows a highlight and a shadowed
-  // side. Both omit an explicit colour argument — three.js defaults an
-  // omitted light colour to white, which sidesteps inventing a colour that
-  // isn't a design token; white illumination isn't a themed surface, it's the
-  // instrument's light source.
-  scene.add(new THREE.HemisphereLight(undefined, undefined, 0.65))
-  const keyLight = new THREE.DirectionalLight(undefined, 0.9)
-  keyLight.position.set(0.6, 1, 0.8)
+  // light overhead so each sphere actually shows a highlight on top and a
+  // shadowed underside — "lit from overhead" is the ask, not "lit from
+  // somewhere."
+  //
+  // Two things made the previous rig read as flat/absent: the hemisphere
+  // light had identical (white/white) sky and ground colours, which collapses
+  // it to uniform ambient fill rather than a directional gradient, and that
+  // flat fill (0.65) was strong enough relative to the key light (0.9) that
+  // the one directional cue got washed out. Fixed by giving the hemisphere a
+  // real sky/ground split (still tokens, not literals — see skyColor above)
+  // and by weighting the rig so the key light clearly dominates instead of
+  // competing with the fill. The key light's colour argument stays omitted —
+  // three.js defaults an omitted light colour to white, which sidesteps
+  // inventing a colour that isn't a design token; white illumination isn't a
+  // themed surface, it's the instrument's light source.
+  scene.add(new THREE.HemisphereLight(skyColor, bg, 0.3))
+  const keyLight = new THREE.DirectionalLight(undefined, 2.4)
+  // Dominantly overhead (+Y), with only a slight lean so the highlight isn't
+  // perfectly dead-centre on every sphere. x/z are small relative to y on
+  // purpose — this is what makes the light read as "from above" rather than
+  // "from off to one side."
+  keyLight.position.set(0.15, 1, 0.3)
   scene.add(keyLight)
 
   // --- points -----------------------------------------------------------------
