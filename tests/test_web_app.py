@@ -944,17 +944,78 @@ def test_projection_status_reports_idle_before_any_fit(client: TestClient) -> No
 
 def test_projection_status_reports_ready_after_a_fit(client: TestClient) -> None:
     """Use a small (PCA-path) seeded dataset so this test doesn't pay the UMAP/pynndescent
-    cost -- the point is exercising the stage transition, not re-testing UMAP itself."""
+    cost -- the point is exercising the stage transition, not re-testing UMAP itself.
+
+    _all_item_vectors is patched explicitly here too (matching every sibling _all_items patch
+    in this file), even though the `client` fixture already patches it -- this test's own
+    isolation shouldn't be implicit or depend on cross-referencing the fixture to see that.
+    """
     import web_app
 
     web_app._projection_cache = None
     web_app._projection_stage = web_app.STAGE_IDLE
 
-    with patch.object(web_app, "_all_items", return_value=FAKE_ITEMS):
+    with (
+        patch.object(web_app, "_all_items", return_value=FAKE_ITEMS),
+        patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
+    ):
         client.get("/items")  # triggers get_projection() via the existing endpoint
         resp = client.get("/projection-status")
 
     assert resp.json() == {"stage": "ready"}
+
+
+def test_startup_warmup_thread_calls_get_projection(monkeypatch) -> None:
+    """The literal new code in startup() (Task 1's Step 5): with _ENABLE_STARTUP_WARMUP
+    re-enabled -- it's forced False for every other test in this file by the autouse
+    _disable_projection_warmup fixture, precisely so it doesn't race each test's own
+    project_items/cluster_items/_all_item_vectors patches -- constructing a TestClient must
+    still spawn a real daemon thread that calls the real get_projection(). Uses a
+    threading.Event rather than a sleep to avoid a flaky race against the background thread.
+    """
+    import web_app
+
+    monkeypatch.setattr(web_app, "_ENABLE_STARTUP_WARMUP", True)
+    called = threading.Event()
+    thread_info = {}
+
+    def fake_get_projection():
+        thread_info["name"] = threading.current_thread().name
+        thread_info["daemon"] = threading.current_thread().daemon
+        called.set()
+
+    with patch.object(web_app, "get_projection", side_effect=fake_get_projection):
+        with TestClient(web_app.app):
+            assert called.wait(timeout=2), "warm-up thread never called get_projection()"
+
+    assert thread_info["name"] == "projection-warmup"
+    assert thread_info["daemon"] is True
+
+
+def test_startup_warmup_exception_is_caught_and_logged(monkeypatch) -> None:
+    """The other half of Step 5: a warm-up failure must never crash startup or propagate out
+    of the thread -- the first real request just pays the cost itself instead. Proves this by
+    making get_projection() raise inside the thread and confirming (a) TestClient construction
+    -- which runs startup() -- doesn't raise or hang, and (b) logger.exception was actually
+    called, so the failure isn't silently swallowed with no signal at all."""
+    import web_app
+
+    monkeypatch.setattr(web_app, "_ENABLE_STARTUP_WARMUP", True)
+    logged = threading.Event()
+
+    def fake_exception(*args, **kwargs):
+        logged.set()
+
+    with (
+        patch.object(web_app, "get_projection", side_effect=RuntimeError("boom")),
+        patch.object(web_app.logger, "exception", side_effect=fake_exception) as mock_exception,
+    ):
+        with TestClient(web_app.app) as c:
+            assert logged.wait(timeout=2), "warm-up exception was never logged"
+            resp = c.get("/projection-status")  # server must still be alive and functional
+
+    assert resp.status_code == 200
+    mock_exception.assert_called_once()
 
 
 def test_chat_prior_turns_ride_along_without_a_fresh_candidate_dump(client: TestClient) -> None:
