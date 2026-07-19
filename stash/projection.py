@@ -15,6 +15,7 @@ random_state=0 is fixed on both PCA and UMAP so the projector layout is
 stable across reloads for the same input.
 """
 
+import time
 import warnings
 
 import numpy as np
@@ -59,6 +60,8 @@ def project_items(vectors: np.ndarray) -> tuple[np.ndarray, dict]:
             "method": "pca",
             "n_items": 0,
             "explained_variance": None,
+            "import_ms": 0.0,
+            "fit_ms": 0.0,
         }
 
     if n_items < UMAP_THRESHOLD:
@@ -73,7 +76,9 @@ def project_items(vectors: np.ndarray) -> tuple[np.ndarray, dict]:
             # so the warning is noise about a value we never look at.
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", RuntimeWarning)
+                t0 = time.perf_counter()
                 raw_positions = model.fit_transform(vectors)
+                fit_ms = (time.perf_counter() - t0) * 1000
             positions = np.pad(
                 raw_positions,
                 ((0, 0), (0, 3 - n_components)),
@@ -81,7 +86,9 @@ def project_items(vectors: np.ndarray) -> tuple[np.ndarray, dict]:
             )
             explained_variance = None
         else:
+            t0 = time.perf_counter()
             raw_positions = model.fit_transform(vectors)
+            fit_ms = (time.perf_counter() - t0) * 1000
             positions = raw_positions
             explained_variance = [float(v) for v in model.explained_variance_ratio_]
 
@@ -89,24 +96,35 @@ def project_items(vectors: np.ndarray) -> tuple[np.ndarray, dict]:
             "method": "pca",
             "n_items": n_items,
             "explained_variance": explained_variance,
+            "import_ms": 0.0,
+            "fit_ms": fit_ms,
         }
         _cache = {"model": model, "output_dim": n_components}
     else:
-        # Imported lazily: umap-learn's import cost (~2s) shouldn't be paid
-        # by PCA-path callers or by the test suite when it isn't exercising
-        # the UMAP branch.
+        # Imported lazily: umap-learn's import cost shouldn't be paid by PCA-path
+        # callers or by the test suite when it isn't exercising the UMAP branch.
+        # That cost is NOT ~2s — measured this session at 17-41s, almost entirely
+        # one-time Numba JIT compilation of pynndescent's distance kernels, paid
+        # once per process regardless of dataset size. See import_ms below, and
+        # docs/superpowers/specs/2026-07-18-reduce-cold-start-warmup-design.md.
+        t0 = time.perf_counter()
         import umap
+        import_ms = (time.perf_counter() - t0) * 1000
 
         # n_jobs=1 is passed explicitly (not just implied by random_state):
         # it's the semantically correct value since determinism forces
         # single-threaded execution anyway, and it silences UMAP's
         # "n_jobs overridden to 1 by random_state" UserWarning.
         model = umap.UMAP(n_components=3, random_state=0, n_jobs=1)
+        t0 = time.perf_counter()
         positions = model.fit_transform(vectors)
+        fit_ms = (time.perf_counter() - t0) * 1000
         meta = {
             "method": "umap",
             "n_items": n_items,
             "explained_variance": None,
+            "import_ms": import_ms,
+            "fit_ms": fit_ms,
         }
         _cache = {"model": model, "output_dim": 3}
 

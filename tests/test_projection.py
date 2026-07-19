@@ -32,6 +32,18 @@ def test_project_items_small_n_uses_pca():
     assert meta["method"] == "pca"
 
 
+def test_project_items_pca_meta_has_timing_fields():
+    """PCA never lazily imports anything, so import_ms is always 0.0; fit_ms
+    times the real fit_transform() call and must be a non-negative float."""
+    vectors = _vectors(20)
+
+    _, meta = projection.project_items(vectors)
+
+    assert meta["import_ms"] == 0.0
+    assert isinstance(meta["fit_ms"], float)
+    assert meta["fit_ms"] >= 0.0
+
+
 def test_project_items_large_n_uses_umap():
     vectors = _vectors(120)
 
@@ -39,6 +51,22 @@ def test_project_items_large_n_uses_umap():
 
     assert positions.shape == (120, 3)
     assert meta["method"] == "umap"
+
+
+def test_project_items_umap_meta_has_timing_fields():
+    """import_ms times the (lazy) `import umap` line; fit_ms times fit_transform().
+    Both must be non-negative floats — import_ms may be ~0 here since a prior test in
+    this process may have already imported umap, but it must still be present and a
+    valid float, which is what actually matters to callers (web_app.py's cold-start
+    log line and, downstream, the frontend's Task 2 polling)."""
+    vectors = _vectors(120)
+
+    _, meta = projection.project_items(vectors)
+
+    assert isinstance(meta["import_ms"], float)
+    assert meta["import_ms"] >= 0.0
+    assert isinstance(meta["fit_ms"], float)
+    assert meta["fit_ms"] >= 0.0
 
 
 def test_pca_explained_variance_is_three_floats():
@@ -129,7 +157,13 @@ def test_project_items_n_zero():
     positions, meta = projection.project_items(vectors)
 
     assert positions.shape == (0, 3)
-    assert meta == {"method": "pca", "n_items": 0, "explained_variance": None}
+    assert meta == {
+        "method": "pca",
+        "n_items": 0,
+        "explained_variance": None,
+        "import_ms": 0.0,
+        "fit_ms": 0.0,
+    }
 
 
 def test_project_query_raises_after_n_zero():

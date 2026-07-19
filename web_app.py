@@ -17,6 +17,7 @@ turns ride along unchanged (see the candidate re-injection rule in
 import json
 import logging
 import struct
+import threading
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -57,11 +58,34 @@ GROUP_OVERAGE_TOLERANCE = 0.2
 TOKEN_ENCODING = "cl100k_base"
 
 
+# Set to False by the test suite (see tests/test_web_app.py's autouse
+# _disable_projection_warmup fixture). Every test that builds a TestClient
+# runs this same startup handler, and a real background thread calling the
+# real get_projection() would race whatever project_items/cluster_items/
+# _all_item_vectors patches that specific test has active — proven: it
+# silently inflated mock call-counts in the cache tests and flipped the
+# idle/ready race in the projection-status test before this flag existed.
+# Production always leaves this True.
+_ENABLE_STARTUP_WARMUP = True
+
+
 @app.on_event("startup")
 async def startup():
     Path("photos").mkdir(exist_ok=True)
     Path("inbox").mkdir(exist_ok=True)
     stash.db.init_db()
+
+    if _ENABLE_STARTUP_WARMUP:
+        def _warm_up_projection():
+            try:
+                get_projection()
+            except Exception:
+                # Never let a warm-up failure crash the server or block startup —
+                # the first real request just pays the cost itself, same as
+                # before this plan existed.
+                logger.exception("projection warm-up failed; first real request will retry")
+
+        threading.Thread(target=_warm_up_projection, daemon=True, name="projection-warmup").start()
 
 # Mount static and photos directories
 app.mount("/static", StaticFiles(directory="static"), name="static")
@@ -193,6 +217,23 @@ def _all_items() -> list[dict]:
 # at >=100 items, the UMAP fit it runs) used to refit on every /chat call.
 _projection_cache: dict | None = None
 
+# Stage strings for the polled /projection-status endpoint (see Task 2's
+# frontend) — coarse-grained (import-vs-fit isn't distinguished live; that
+# level of detail only shows up in the log line _refit_projection emits,
+# via meta["import_ms"]/meta["fit_ms"]).
+STAGE_IDLE = "idle"
+STAGE_READING_INVENTORY = "reading_inventory"
+STAGE_COMPUTING_LAYOUT = "computing_layout"
+STAGE_GROUPING_ITEMS = "grouping_items"
+STAGE_READY = "ready"
+
+_projection_stage = STAGE_IDLE
+# Guards the check-and-refit section of get_projection(). Without this, the
+# startup warm-up thread and a real request racing in at the same moment could
+# both see "no cache yet" and both trigger a redundant, racing fit — this lock
+# makes the second caller wait for the first's result instead.
+_projection_lock = threading.Lock()
+
 
 def _db_fingerprint() -> tuple[int, int]:
     """(item count, max item id) — a ~1ms staleness check for the projection cache.
@@ -211,11 +252,40 @@ def _db_fingerprint() -> tuple[int, int]:
 
 
 def _refit_projection(fingerprint: tuple[int, int]) -> dict:
-    """Fetch vectors, fit positions + clusters over the whole inventory, and cache them."""
-    global _projection_cache
+    """Fetch vectors, fit positions + clusters over the whole inventory, and cache them.
+
+    Only ever called with _projection_lock held (see get_projection). Updates
+    _projection_stage as it goes, for GET /projection-status to report, and
+    logs a stage-by-stage timing breakdown once the fit that most needs
+    explaining (the UMAP path) completes — see
+    docs/superpowers/specs/2026-07-18-reduce-cold-start-warmup-design.md for
+    why this exists: a cold start here has measured 17-79 seconds, almost
+    entirely one-time JIT compilation on `import umap`, and there was
+    previously no way to see that breakdown outside an ad-hoc investigation.
+    """
+    global _projection_cache, _projection_stage
+    t_total = time.perf_counter()
+
+    _projection_stage = STAGE_READING_INVENTORY
+    t0 = time.perf_counter()
     ids, vectors = _all_item_vectors()
+    db_fetch_ms = _elapsed_ms(t0)
+
+    _projection_stage = STAGE_COMPUTING_LAYOUT
     positions, meta = project_items(vectors)
+
+    _projection_stage = STAGE_GROUPING_ITEMS
+    t0 = time.perf_counter()
     clusters = cluster_items(vectors)
+    cluster_ms = _elapsed_ms(t0)
+
+    logger.info(
+        "projection cold-start: db_fetch=%.0fms import_umap=%.0fms fit=%.0fms cluster=%.0fms "
+        "total=%.0fms (%d items, %s)",
+        db_fetch_ms, meta.get("import_ms", 0.0), meta.get("fit_ms", 0.0), cluster_ms,
+        _elapsed_ms(t_total), meta["n_items"], meta["method"],
+    )
+
     _projection_cache = {
         "fingerprint": fingerprint,
         "ids": ids,
@@ -223,6 +293,7 @@ def _refit_projection(fingerprint: tuple[int, int]) -> dict:
         "meta": meta,
         "clusters": clusters,
     }
+    _projection_stage = STAGE_READY
     return _projection_cache
 
 
@@ -240,11 +311,22 @@ def get_projection() -> dict:
 
     "hit" tells callers whether this call paid for a refit, so the /chat pipeline can report
     it honestly (a UMAP refit at >=100 items takes seconds; a cache hit is ~1ms).
+
+    Locked only on the refit path — a cache hit (the common case) never takes
+    _projection_lock, so warm-cache calls pay no new overhead. The re-check
+    inside the lock matters: two callers can both fail the first (unlocked)
+    check at nearly the same moment (e.g. the startup warm-up thread racing a
+    real request), and without re-checking after acquiring the lock, both
+    would redundantly refit instead of the second one reusing the first's
+    result.
     """
     fingerprint = _db_fingerprint()
     if _projection_cache is not None and _projection_cache["fingerprint"] == fingerprint:
         return {**_projection_cache, "hit": True}
-    return {**_refit_projection(fingerprint), "hit": False}
+    with _projection_lock:
+        if _projection_cache is not None and _projection_cache["fingerprint"] == fingerprint:
+            return {**_projection_cache, "hit": True}
+        return {**_refit_projection(fingerprint), "hit": False}
 
 
 def _fill_from_items(all_items: list[dict]) -> tuple[list[dict], dict]:
@@ -370,6 +452,17 @@ class ChatMessage(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: list[ChatMessage]
+
+
+@app.get("/projection-status")
+def projection_status() -> JSONResponse:
+    """Lightweight polling target for the frontend's loading indicator (see
+    ChatPanel-adjacent loading state in Projector.tsx) — reports what the
+    warm-up/refit path is currently doing. Deliberately not full streaming:
+    this is "is it still working, roughly what's it doing," not incremental
+    data — a ~1s poll is the right weight for that.
+    """
+    return JSONResponse({"stage": _projection_stage})
 
 
 @app.get("/items")

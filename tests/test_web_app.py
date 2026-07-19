@@ -15,6 +15,7 @@ Letting patch.object raise on an unknown name is the point.
 """
 
 import importlib
+import threading
 import time
 from unittest.mock import MagicMock, patch
 
@@ -35,6 +36,24 @@ def _reset_projection_cache():
     web_app._projection_cache = None
     yield
     web_app._projection_cache = None
+
+
+@pytest.fixture(autouse=True)
+def _disable_projection_warmup():
+    """web_app.startup() spawns a background daemon thread that calls the real
+    get_projection() on every TestClient construction — that's the real feature under test,
+    but a background thread calling into it would race whatever project_items/
+    cluster_items/_all_item_vectors patches an individual test has active at that moment.
+    Confirmed experimentally: it silently inflated project_items.call_count in the cache
+    tests and flipped the idle/ready outcome of the projection-status test's race, from
+    execution timing alone. Tests that want to exercise get_projection()'s own lock/logic
+    call it directly (see test_concurrent_cold_calls_only_refit_once) rather than relying on
+    the startup path, so disabling the thread here costs no real coverage."""
+    import web_app
+
+    web_app._ENABLE_STARTUP_WARMUP = False
+    yield
+    web_app._ENABLE_STARTUP_WARMUP = True
 
 
 def make_item(
@@ -880,6 +899,62 @@ def test_search_cache_invalidates_when_db_fingerprint_changes(client: TestClient
         client.post("/chat", json={"messages": [{"role": "user", "content": "power bank"}]})
 
     assert mock_project_items.call_count == 2
+
+
+def test_concurrent_cold_calls_only_refit_once(monkeypatch) -> None:
+    """Regression test for the race the startup warm-up thread introduces: without
+    _projection_lock, two callers landing while the cache is cold (e.g. the warm-up thread
+    and a real request racing in at the same moment) would both see 'no cache yet' and both
+    trigger a redundant, racing fit. With the lock, the second caller waits for the first's
+    result instead of refitting itself."""
+    import web_app
+
+    web_app._projection_cache = None
+    calls = []
+    original = web_app._refit_projection
+
+    def slow_refit(fingerprint):
+        calls.append(fingerprint)
+        time.sleep(0.05)
+        return original(fingerprint)
+
+    with (
+        patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items),
+        patch.object(web_app, "cluster_items", side_effect=_fake_cluster_items),
+    ):
+        monkeypatch.setattr(web_app, "_refit_projection", slow_refit)
+        threads = [threading.Thread(target=web_app.get_projection) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+    assert len(calls) == 1
+
+
+def test_projection_status_reports_idle_before_any_fit(client: TestClient) -> None:
+    import web_app
+
+    web_app._projection_cache = None
+    web_app._projection_stage = web_app.STAGE_IDLE
+    resp = client.get("/projection-status")
+    assert resp.json() == {"stage": "idle"}
+
+
+def test_projection_status_reports_ready_after_a_fit(client: TestClient) -> None:
+    """Use a small (PCA-path) seeded dataset so this test doesn't pay the UMAP/pynndescent
+    cost -- the point is exercising the stage transition, not re-testing UMAP itself."""
+    import web_app
+
+    web_app._projection_cache = None
+    web_app._projection_stage = web_app.STAGE_IDLE
+
+    with patch.object(web_app, "_all_items", return_value=FAKE_ITEMS):
+        client.get("/items")  # triggers get_projection() via the existing endpoint
+        resp = client.get("/projection-status")
+
+    assert resp.json() == {"stage": "ready"}
 
 
 def test_chat_prior_turns_ride_along_without_a_fresh_candidate_dump(client: TestClient) -> None:
