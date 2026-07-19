@@ -1,7 +1,7 @@
 # Grounded answer highlighting — design spec
 
 Date: 2026-07-18
-Status: approved, ready for planning
+Status: approved; blocked on the SSE streaming plan's Stash-side implementation landing first (see "Design" section's revision note)
 
 ## Problem
 
@@ -32,7 +32,32 @@ answer references, so multiple objects can be highlighted at once.
 - Not modifying the `flexrouter` package (a separate repo at `C:\projects\router`). Everything
   here stays inside `stash`'s `web_app.py` and the frontend.
 
-## Design
+## Design — revised 2026-07-18 to reconcile with the in-flight SSE streaming plan
+
+**Why this revision exists:** the original design (below-superseded) forced `response_format`
+json-schema on the *main* reasoning call so `answer`/`item_ids` came back as one JSON object.
+That's fine for a single blocking response, but it actively fights the SSE streaming plan
+(`docs/superpowers/specs/2026-07-18-sse-streaming-retry-progress-design.md`), which types the
+answer in token-by-token: a JSON-schema-constrained response streamed live would show the user
+raw JSON fragments assembling (`{"ans`, `{"answer": "Ye`) instead of clean prose. Since this
+plan's own scope note says grounding applies to *every* `/chat` turn, that conflict isn't an edge
+case — it would apply to 100% of turns.
+
+**Resolution: decouple prose generation from grounding entirely**, rather than sacrifice the
+typing effect for every turn. The main reasoning call stays exactly as it is today —
+unconstrained plain prose, streamed normally, no `response_format`, no schema-adherence risk on
+the highest-stakes call across FlexRouter's whole model pool. Once that prose is fully
+assembled (after the SSE stream's terminal event on the main call), a second, much smaller call
+asks only for the grounding signal — which candidate ids the completed answer actually names.
+That tiny schema is low-risk to force even on flaky models, and a failure there is cheap: fall
+back to `matched_item_ids: []`, the user still gets their fully-typed, fully-functional answer,
+they just don't get highlighting for that turn. This is also more consistent with this
+codebase's standing philosophy (the LLM makes every judgment call, never a fragile heuristic)
+than the alternative of string-matching item names against the finished prose would have been.
+
+**Depends on the SSE streaming plan's Stash-side implementation landing first** — this plan's
+backend tasks call `router.agenerate_stream()` and build on the `done`/`failed` SSE event
+contract, which doesn't exist in `web_app.py` yet as of this writing.
 
 ### 1. Candidate lines gain the item id
 
@@ -42,76 +67,91 @@ answer references, so multiple objects can be highlighted at once.
 {name} | {box_id} | {location} | tags: ... | {attrs} | d={distance}
 ```
 
-It gains a leading `id={item['id']}` field so the model has a stable handle to cite:
+It gains a leading `id={item['id']}` field so the second (classification) call has a stable
+handle to cite — the main prose call doesn't need ids in its own prompt at all, since it's no
+longer the one producing them, but the candidate lines are shared between both calls, so the id
+prefix is added unconditionally rather than maintained as two divergent formats:
 
 ```
 id={id} | {name} | {box_id} | {location} | tags: ... | {attrs} | d={distance}
 ```
 
-This is the only change to what the model sees per item. `prompt_sent` (already surfaced in the
-Inspector panel for debugging) will show the ids too — that's expected and fine.
+`prompt_sent` (already surfaced in the Inspector panel for debugging) will show the ids too —
+that's expected and fine.
 
-### 2. Forced structured response via `response_format`
+### 2. The main reasoning call is unchanged
 
-`router.generate(...)` (`web_app.py:520`) gains a JSON-schema `response_format`:
+The existing `router.agenerate_stream(messages=llm_messages, tier="default")` call (from the SSE
+plan) stays exactly as it is — no `response_format`, no schema, plain prose, streamed as `delta`
+events exactly as that plan already designed. This plan adds nothing to that call.
+
+### 3. A second, small classification call after the prose completes
+
+Once the main call's accumulated text is complete (its own `done`-equivalent point in the SSE
+handler), issue one more call — not streamed, since its output is a short id list the user never
+reads token-by-token — with a minimal forced schema:
 
 ```json
 {
   "type": "json_schema",
   "json_schema": {
-    "name": "stash_answer",
+    "name": "matched_items",
     "schema": {
       "type": "object",
       "properties": {
-        "answer": { "type": "string" },
         "item_ids": { "type": "array", "items": { "type": "integer" } }
       },
-      "required": ["answer", "item_ids"],
+      "required": ["item_ids"],
       "additionalProperties": false
     }
   }
 }
 ```
 
-**Why `response_format` and not native tool-calling:** `flexrouter/client.py:107-112` requires
-`message["content"]` to be present in the provider response, or it raises `ProviderError` (which
-triggers failover). Native tool-calling typically returns the payload in `message.tool_calls`
-with `content: null`, which would trip that check and could cause spurious failovers across every
-provider in the tier. `response_format` keeps the payload inside `content` (as a JSON string), so
-the existing check keeps working unmodified and nothing in the separate `flexrouter` repo needs
-to change.
+Its prompt: the id-prefixed candidate lines, plus the *already-generated* answer text, asking
+only "which of these candidate ids does this answer actually name or assert something about."
 
-`item_ids` semantics: every item id the `answer` text actually names or asserts something about.
-Empty list means the model found nothing to assert — the direct replacement for the old NO
-answer. This applies uniformly to ownership questions and open-ended ones.
+**Why `response_format` is safe to force here even though it wasn't safe on the main call:**
+`flexrouter/client.py`'s requirement that `message["content"]` be present (or it raises
+`ProviderError`, triggering failover) still applies, but the failure mode is now isolated —
+if this small call's `response_format` handling misbehaves on some provider, only the
+grounding signal is lost (falls back to `[]`), never the user-visible prose. No native
+tool-calling is used here either, for the same `content`-must-be-present reason as before.
 
-### 3. `SYSTEM_PROMPT` addition
+Whether this second call goes through `agenerate_stream()` (for retry visibility) or the plain
+blocking `generate()` is an implementation choice for the plan, not fixed here — either way, a
+total failure on this call must degrade to `matched_item_ids: []`, never surface as a user-facing
+error (the user already has their real answer by this point; a failed classification pass is not
+worth interrupting them over).
 
-Add a rule stating `item_ids` must only contain ids the model actually named in `answer` — same
-grounding discipline already in the prompt ("never assert ownership without a real candidate"),
-now machine-checkable via the id list instead of only prose review.
+### 4. `SYSTEM_PROMPT` — no change needed for the main call
 
-### 4. Parsing and fallback
+Since the main call no longer produces `item_ids`, its existing grounding language ("never
+assert ownership without a real candidate") is untouched. The second call gets its own short,
+separate instruction (not part of `SYSTEM_PROMPT`) — just the classification task described
+above.
 
-After `router.generate` returns, `message["content"]` is parsed as JSON:
+### 5. Parsing and fallback
 
-- **Success:** split into `answer` (str) and `item_ids` (list[int]), validate `item_ids` are a
-  subset of the ids present in the fill (drop any that aren't — defensive, not expected to fire
-  under a working schema).
-- **Parse failure or schema mismatch** (malformed JSON, missing keys, wrong types): fall back to
-  treating the raw `content` string as `answer`, `item_ids = []`. Log a warning (`logger.warning`)
-  including the model detail, so parse-failure frequency is visible without failing the request.
-  This matches the existing philosophy that a miss is worse than an imperfect answer — the user
-  still gets prose, they just don't get highlighting for that turn.
-- The all-providers-unreachable refusal path (`web_app.py:523-533`) is unchanged in behavior; it
-  now also sets `item_ids = []` explicitly in its response construction.
+The second call's response is parsed as JSON:
 
-### 5. `/chat` response shape
+- **Success:** `item_ids` (list[int]), validated as a subset of the ids present in the fill (drop
+  any that aren't — defensive, not expected to fire under a working schema).
+- **Parse failure, schema mismatch, or the call failing outright** (any exception): fall back to
+  `matched_item_ids = []`. Log a warning including the failure detail, so frequency is visible.
+  This never affects `answer`, which was already fully determined by the first call.
+- The all-providers-unreachable refusal path for the *main* call is unchanged in behavior; it
+  sets `matched_item_ids = []` directly (the classification call never runs if there's no real
+  answer to classify).
 
-Add one field to the existing `JSONResponse` payload:
+### 6. `/chat`'s `done` SSE event gains a field
+
+The SSE plan's `done` event (see its spec, "Event Protocol" table) carries the same fields the
+old JSON response body had. This plan adds one more:
 
 ```json
 {
+  "type": "done",
   "answer": "...",
   "matched_item_ids": [12, 45],
   "query_xyz": [...],
@@ -124,9 +164,11 @@ Add one field to the existing `JSONResponse` payload:
 }
 ```
 
-`matched_item_ids` is the parsed `item_ids` list (or `[]` on fallback/refusal).
+`matched_item_ids` is the second call's parsed `item_ids` list (or `[]` on any fallback/refusal
+path). The `failed` event gains no new field — a total failure on the main call never reaches
+the classification step at all.
 
-### 6. Frontend
+### 7. Frontend
 
 - `types.ts`: the chat response type gains `matched_item_ids: number[]`.
 - `Projector.tsx` / `scene.ts`: a new prop, `matchedIds: readonly number[]`, threaded the same way
@@ -144,12 +186,15 @@ Add one field to the existing `JSONResponse` payload:
 
 **Backend:**
 - `serialize_item` includes `id=` in its output.
-- A mocked `router.generate` response with valid structured JSON round-trips into
-  `matched_item_ids` in the `/chat` response.
-- A mocked response with malformed/non-conforming JSON falls back to prose-only `answer` with
-  `matched_item_ids: []`, and does not raise.
+- The main reasoning call's mocked response is NOT schema-constrained in tests (plain prose
+  in, plain prose `delta`/`done` events out) — proving the main call genuinely wasn't changed.
+- A mocked classification-call response with valid JSON round-trips into `matched_item_ids` in
+  the `done` event.
+- A mocked classification-call response with malformed/non-conforming JSON, or one that raises,
+  falls back to `matched_item_ids: []` without affecting `answer` or failing the request.
 - `item_ids` referencing an id not present in the fill are dropped rather than passed through.
-- The all-providers-unreachable path still returns `matched_item_ids: []`.
+- The all-providers-unreachable path (on the *main* call) returns `matched_item_ids: []` without
+  ever attempting the classification call.
 
 **Frontend:**
 - `scene.test.ts`: new cases for the `matchedIds` highlight treatment, alongside the existing
@@ -162,6 +207,10 @@ Add one field to the existing `JSONResponse` payload:
 - Tiered token-budget escalation (4k → 12k → accept-none) — discussed in this session, separate
   spec/plan.
 - If `response_format` structured-output adherence turns out to be unreliable on the actual
-  routed providers (Cerebras / Groq / Google) once measured in practice, native tool-calling
-  (Approach A from brainstorming) becomes worth revisiting, at the cost of a `flexrouter/client.py`
-  change in the separate router repo.
+  routed providers even for the small classification call, native tool-calling becomes worth
+  revisiting for that call specifically — at the cost of a `flexrouter/client.py` change in the
+  separate router repo. Lower stakes than in the original design, since it's now isolated to a
+  call whose only job is producing `matched_item_ids`, not the user-visible answer.
+- Whether the classification call should show any visible "confirming matches…" status to the
+  user, or run silently between the main answer finishing and `done` firing — left to Task-level
+  implementation judgment, not fixed here.
