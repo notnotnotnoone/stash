@@ -17,3 +17,13 @@ documenting something twice (e.g. a contract that's about to change again), it's
 `OVERHAUL_PLAN.md` is treated as a historical record of the v2 rewrite's measurements and
 decisions, not a living doc — don't feel obligated to keep it current, but don't let it
 contradict `README.md`/`ARCHITECTURE.md` either.
+
+## Explain things in plain language
+
+The user is not code-savvy. When explaining a design, a tradeoff, or how something works —
+in conversation, not in code comments or docs meant for other engineers — explain it like you're
+talking to your mom: no jargon, no unexplained acronyms, plain everyday words and concrete
+analogies instead of technical terms. If a technical term is unavoidable, define it in the same
+breath the first time it's used. This applies to explanations and discussion, not to the code
+itself or to technical docs like ARCHITECTURE.md, which should stay precise and technical for
+future engineers (including future Claude).
