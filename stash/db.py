@@ -7,6 +7,7 @@ from pathlib import Path
 
 import sqlite_vec
 import openai
+import tiktoken
 
 from stash.config import get as cfg
 
@@ -16,6 +17,30 @@ DB_PATH = Path(__file__).parent.parent / "stash.db"
 # text. Below it, the attribute is recorded and shown but kept out of the
 # vector — low-confidence attributes measurably hijack vector position.
 CONFIDENCE_GATE = 0.8
+
+_TOKEN_ENCODING = "cl100k_base"
+
+
+def _fmt_conf(confidence: float) -> str:
+    """0.98 -> '.98'. Mirrors web_app._fmt_conf — kept independent since stash.db is a
+    lower-level module web_app already imports, so the reverse import would be circular."""
+    return f"{confidence:.2f}"[1:]
+
+
+def _estimate_line_tokens(
+    name: str, box_id: str, location: str, tags: list[dict], attributes: list[dict]
+) -> int:
+    """Approximates the token cost of this item's candidate line in a /chat fill (see
+    web_app.serialize_item's format) without importing web_app. "d=0.00" stands in for the
+    real per-query distance suffix, which doesn't exist yet at save time — a few characters
+    of slop that don't matter for a ceiling estimate (see stash's V3.1 design spec §4)."""
+    tags_str = " ".join(f"{t['tag']}({_fmt_conf(t['confidence'])})" for t in tags)
+    attrs_str = ", ".join(
+        f"{a['key']}: {a['value']}({_fmt_conf(a['confidence'])})" for a in attributes
+    )
+    line = f"{name} | {box_id} | {location} | tags: {tags_str} | {attrs_str} | d=0.00"
+    enc = tiktoken.get_encoding(_TOKEN_ENCODING)
+    return len(enc.encode(line))
 
 
 def connect() -> sqlite3.Connection:
@@ -45,7 +70,8 @@ def init_db() -> None:
               quantity       INTEGER DEFAULT 1,
               confidence     TEXT DEFAULT 'confirmed',
               notes          TEXT,
-              added_at       TEXT DEFAULT (date('now'))
+              added_at       TEXT DEFAULT (date('now')),
+              token_count     INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE VIRTUAL TABLE IF NOT EXISTS item_embeddings
@@ -58,6 +84,18 @@ def init_db() -> None:
                 "stash.db uses the old v1 schema (has 'category'). This is demo data — "
                 "delete stash.db and re-run demo_seed.py."
             )
+
+        if "token_count" not in cols:
+            conn.execute("ALTER TABLE items ADD COLUMN token_count INTEGER NOT NULL DEFAULT 0")
+
+        zero_rows = conn.execute(
+            "SELECT id, name, box_id, location, tags, attributes FROM items WHERE token_count = 0"
+        ).fetchall()
+        for row in zero_rows:
+            tags = json.loads(row["tags"]) if row["tags"] else []
+            attributes = json.loads(row["attributes"]) if row["attributes"] else []
+            count = _estimate_line_tokens(row["name"], row["box_id"], row["location"], tags, attributes)
+            conn.execute("UPDATE items SET token_count = ? WHERE id = ?", (count, row["id"]))
 
         conn.commit()
     finally:
@@ -171,14 +209,16 @@ def save_box(
             notes = item.get("notes")
 
             vector = embed(embed_text(name, attributes))
+            token_count = _estimate_line_tokens(name, box_id, location, tags, attributes)
 
             cursor = conn.execute(
                 """INSERT INTO items
                    (name, box_id, location, location_photo, contents_photo,
-                    tags, attributes, quantity, confidence, notes)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    tags, attributes, quantity, confidence, notes, token_count)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (name, box_id, location, loc_photo, con_photo,
-                 json.dumps(tags), json.dumps(attributes), quantity, confidence, notes),
+                 json.dumps(tags), json.dumps(attributes), quantity, confidence, notes,
+                 token_count),
             )
             row_id = cursor.lastrowid
 

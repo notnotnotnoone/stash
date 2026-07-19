@@ -371,3 +371,88 @@ def test_init_db_raises_on_stale_schema(db_path: Path) -> None:
 
     with pytest.raises(RuntimeError):
         db_module.init_db()
+
+
+def test_init_db_adds_token_count_column(db_path: Path) -> None:
+    import stash.db as db_module
+
+    with patch("stash.db.embed", return_value=FAKE_VECTOR):
+        db_module.init_db()
+
+    conn = sqlite3.connect(db_path)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(items)")}
+    conn.close()
+    assert "token_count" in cols
+
+
+def test_save_box_populates_token_count(db_path: Path) -> None:
+    import stash.db as db_module
+
+    db_module.init_db()
+    with patch("stash.db.embed", return_value=FAKE_VECTOR):
+        db_module.save_box(
+            box_id="SHED-01",
+            location="Back wall shelf",
+            items=[{"name": "Hammer", "tags": [{"tag": "tools", "confidence": 0.9}]}],
+        )
+
+    conn = sqlite3.connect(db_path)
+    row = conn.execute("SELECT token_count FROM items WHERE name = 'Hammer'").fetchone()
+    conn.close()
+    assert row[0] > 0
+
+
+def test_init_db_alters_a_legacy_table_missing_token_count(db_path: Path) -> None:
+    """Simulates a database saved before this column existed: a hand-built items table with
+    no token_count at all. A second init_db() call must add the column and backfill it."""
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """CREATE TABLE items (
+              id INTEGER PRIMARY KEY, name TEXT NOT NULL, box_id TEXT NOT NULL,
+              location TEXT NOT NULL, location_photo TEXT, contents_photo TEXT,
+              tags TEXT, attributes TEXT, quantity INTEGER DEFAULT 1,
+              confidence TEXT DEFAULT 'confirmed', notes TEXT,
+              added_at TEXT DEFAULT (date('now'))
+        )"""
+    )
+    conn.execute(
+        "INSERT INTO items (name, box_id, location) VALUES ('Legacy Item', 'SHED-01', 'shelf')"
+    )
+    conn.commit()
+    conn.close()
+
+    import stash.db as db_module
+    with patch("stash.db.embed", return_value=FAKE_VECTOR):
+        db_module.init_db()
+
+    conn = sqlite3.connect(db_path)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(items)")}
+    row = conn.execute("SELECT token_count FROM items WHERE name = 'Legacy Item'").fetchone()
+    conn.close()
+    assert "token_count" in cols
+    assert row[0] > 0
+
+
+def test_init_db_backfills_rows_left_at_zero(db_path: Path) -> None:
+    """A row that ends up with token_count = 0 through some other path (not just a legacy
+    table missing the column entirely) still gets backfilled on the next init_db() call."""
+    import stash.db as db_module
+
+    with patch("stash.db.embed", return_value=FAKE_VECTOR):
+        db_module.init_db()
+
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """INSERT INTO items (name, box_id, location, tags, attributes, token_count)
+           VALUES ('Old Hammer', 'SHED-01', 'shelf', '[]', '[]', 0)"""
+    )
+    conn.commit()
+    conn.close()
+
+    with patch("stash.db.embed", return_value=FAKE_VECTOR):
+        db_module.init_db()
+
+    conn = sqlite3.connect(db_path)
+    row = conn.execute("SELECT token_count FROM items WHERE name = 'Old Hammer'").fetchone()
+    conn.close()
+    assert row[0] > 0
