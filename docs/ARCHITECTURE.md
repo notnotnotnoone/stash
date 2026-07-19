@@ -59,7 +59,7 @@ flowchart LR
     subgraph query["Process 2 — Query (FastAPI web app)"]
         direction TB
         user2["You: 'do I own a screwdriver?'"]
-        api["web_app.py<br/>POST /search · GET /items"]
+        api["web_app.py<br/>POST /chat · GET /items · GET /projection-status"]
         proj["stash/projection.py<br/>PCA / UMAP → 3D"]
         clust["stash/clustering.py<br/>Ward → k=4 labels"]
         llm["FlexRouter<br/>→ Cerebras / Google / Groq"]
@@ -89,6 +89,18 @@ flowchart LR
 Both processes call `stash.db.init_db()` on startup; it's idempotent. `init_db` also acts as a
 migration tripwire — if it finds a `category` column it raises rather than limping along, because
 `category` is the v1 schema that tags replaced.
+
+### Startup warmup
+
+On startup, `web_app.py` launches a background daemon thread that calls `get_projection()` to
+warm up the 3D projection cache. This moves the cost of the first user request's PCA/UMAP fit
+into app startup instead. If the database is empty or the warm-up fails for any reason, it is
+silent — the first real request pays the cost itself, same as if the warm-up had never existed.
+
+The frontend can poll `/projection-status` (~1s interval) to show a loading indicator while the
+warm-up is in progress. The endpoint returns `{"stage": "idle" | "embedding" | "fitting"}` to
+show what the projection pipeline is currently doing. This is lightweight polling, not full
+streaming — it is "is it still working, roughly what's it doing," not incremental data.
 
 **FlexRouter** (a proprietary tool) fronts several LLM providers, routing requests and failing
 over silently between them based on availability and rate limits. That silence is why the `/chat`
@@ -284,7 +296,7 @@ while keeping that same fill logic per-turn.
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'fontFamily':'ui-sans-serif, system-ui, sans-serif','fontSize':'15px','primaryColor':'#eef2f8','primaryTextColor':'#0f172a','primaryBorderColor':'#64748b','lineColor':'#475569','textColor':'#0f172a','mainBkg':'#eef2f8','secondaryColor':'#f1f5f9','tertiaryColor':'#f8fafc','clusterBkg':'#f8fafc','clusterBorder':'#cbd5e1','edgeLabelBackground':'#ffffff','background':'#ffffff'}}}%%
 flowchart TD
-    req["POST /search  {query}"]
+    req["POST /chat  {messages}"]
     blank{"query blank?"}
     req --> blank
     blank -->|"yes"| bail["_blank_response<br/>'Please enter a question.'"]
@@ -320,7 +332,7 @@ flowchart TD
     anyfill{"fill empty?<br/>nothing survived 1.2"}
     project --> anyfill
 
-    noLLM["answer = 'No, I don't see that<br/>in your inventory.'<br/>stage reason: 0ms, 'skipped — empty fill'<br/>Free and instant. No LLM call."]
+    noLLM["answer = 'No, I don't see that<br/>in your inventory.'<br/>stage reason: 0ms, 'skipped — empty fill'<br/>Free and instant. No LLM call.<br/>(Only for empty fill — multi-turn<br/>/chat can return open-ended answers)"]
     anyfill -->|"yes"| noLLM
 
     build["_build_user_message<br/>Query + candidate lines, nearest-first,<br/>each ending d=0.62"]
@@ -389,8 +401,8 @@ is a wrong answer you never find out about. *Optimise recall only; precision is 
 2. **Noise prefilter at 1.2** — the code comment is emphatic: *"Loose noise prefilter only — NOT a
    yes/no gate."* It's calibrated from measurement: "do I own a kayak?" nearest hit was 1.27, real
    matches sit at 0.62–1.04. It drops kayak/elephant-tier absurdity from the model's context and
-   nothing else. If **nothing** survives, `/search` returns NO with **no LLM call** — free and
-   instant (decision 5).
+   nothing else. If **nothing** survives, `/chat` skips the LLM entirely and returns a refusal
+   with **no LLM call** — free and instant (decision 5).
 
 3. **Budget fill** — walk the sorted candidates, adding while the running token count fits
    `TOKEN_BUDGET = 4000`, measured with `tiktoken` `cl100k_base` over the exact serialized line the
@@ -520,7 +532,7 @@ flowchart TD
 
     pq["project_query 1536-vec → 3-vec<br/>model.transform — NEVER refits.<br/>Refitting on one point would move every<br/>item's position out from under the frontend."]
     cache --> pq
-    pq -.->|"_cache is None<br/>or model is None"| err["RuntimeError<br/>/search catches it, refits once, retries"]
+    pq -.->|"_cache is None<br/>or model is None"| err["RuntimeError<br/>/chat catches it, refits once, retries"]
 
     ward["stash/clustering.py :: cluster_items<br/>Ward linkage → fcluster k=4<br/>SAME vectors, SAME order"]
     vectors --> ward
@@ -566,7 +578,7 @@ and for PCA below N=3. Callers already handle `None`, so this adds no new case.
 
 `project_query` **always** uses `.transform()` on the cached fit, never refits — refitting on a
 single point would be meaningless and would move every item's position out from under the frontend.
-`/search` takes `results[].xyz` and `query_xyz` from the same fitted transform within one request,
+`/chat` takes `results[].xyz` and `query_xyz` from the same fitted transform within one request,
 so the query point and the items it is compared against always share a coordinate space. It catches
 the `RuntimeError` and refits once if a concurrent write raced it — and that forced refit is
 reported in the `project` stage as `refit … (query retry)` rather than as a cache hit (§6).
@@ -749,7 +761,7 @@ Recorded as of `v2-projector`. None of these are blockers.
 used by earlier reviews still resolves.
 
 1. ~~**No projection cache.**~~ **Fixed (3b).** `_db_fingerprint()` and `get_projection()` are in
-   `web_app.py`; both `/search` and `GET /items` go through the latter, and no route calls
+   `web_app.py`; both `/chat` and `GET /items` go through the latter, and no route calls
    `project_items` directly. §6 describes the shipped design, not a plan.
 2. ~~**No `project` pipeline stage.**~~ **Fixed (3b).** The projection block is timed and reported
    between `fill` and `reason`, with a `detail` distinguishing `cached, N items` from

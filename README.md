@@ -55,11 +55,11 @@ cd ..
 uv run web_app.py
 ```
 
-Open `http://localhost:47821`. The map loads populated with your whole inventory before you
-type anything; ask a question in the chat panel (multi-turn — it's a conversation, not a
-single yes/no query) and it plots the query, draws lines to whatever made the token-budget
-fill, and types the answer in. A sun/moon toggle in the topbar switches between the light
-(default) and dark theme.
+Open `http://localhost:47821`. On startup, the app warms up its 3D projection in the background.
+The map loads populated with your whole inventory before you type anything; ask a question in the
+chat panel (multi-turn — it's a conversation, not a single yes/no query) and it plots the query,
+draws lines to whatever made the token-budget fill, and types the answer in. A sun/moon toggle in
+the topbar switches between the light (default) and dark theme.
 
 Re-run `npm run build` after changing anything under `frontend/` — `web_app.py` serves
 whatever is in `frontend/dist` and does not rebuild it for you. If `frontend/dist` doesn't
