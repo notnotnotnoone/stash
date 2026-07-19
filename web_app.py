@@ -329,8 +329,17 @@ def get_projection() -> dict:
         return {**_refit_projection(fingerprint), "hit": False}
 
 
-def _fill_from_items(all_items: list[dict]) -> tuple[list[dict], dict]:
-    """The budget-fill algorithm over an already-fetched item list. See budget_fill."""
+def _fill_from_items(
+    all_items: list[dict], token_budget: int | None = None
+) -> tuple[list[dict], dict]:
+    """The budget-fill algorithm over an already-fetched item list. See budget_fill.
+
+    token_budget defaults to the fixed TOKEN_BUDGET constant, but callers that have computed
+    a per-turn dynamic budget (see _dynamic_token_budget) pass that instead.
+    """
+    if token_budget is None:
+        token_budget = TOKEN_BUDGET
+
     considered = len(all_items)
     by_distance = sorted(all_items, key=lambda it: it["distance"])
 
@@ -351,7 +360,7 @@ def _fill_from_items(all_items: list[dict]) -> tuple[list[dict], dict]:
     tokens = 0
     for item in candidates:
         t = token_count(item)
-        if tokens + t > TOKEN_BUDGET:
+        if tokens + t > token_budget:
             break
         filled.append(item)
         filled_ids.add(item["id"])
@@ -372,7 +381,7 @@ def _fill_from_items(all_items: list[dict]) -> tuple[list[dict], dict]:
         if not missing:
             continue
         added = sum(token_count(m) for m in missing)
-        if tokens + added <= TOKEN_BUDGET * (1 + GROUP_OVERAGE_TOLERANCE):
+        if tokens + added <= token_budget * (1 + GROUP_OVERAGE_TOLERANCE):
             for m in missing:
                 filled.append(m)
                 filled_ids.add(m["id"])
@@ -391,13 +400,15 @@ def _fill_from_items(all_items: list[dict]) -> tuple[list[dict], dict]:
     return filled, stats
 
 
-def budget_fill(query_vec: list[float]) -> tuple[list[dict], dict]:
-    """KNN over all items, nearest-first, filling TOKEN_BUDGET.
+def budget_fill(query_vec: list[float], token_budget: int | None = None) -> tuple[list[dict], dict]:
+    """KNN over all items, nearest-first, filling token_budget (defaults to TOKEN_BUDGET).
 
-    -> (items, stats). items are full rows, nearest-first, filling TOKEN_BUDGET.
+    -> (items, stats). items are full rows, nearest-first, filling token_budget.
     stats = {"considered": int, "filled": int, "tokens": int, "truncated_groups": [str]}
     """
-    return _fill_from_items(_knn_all(query_vec))
+    if token_budget is None:
+        token_budget = TOKEN_BUDGET
+    return _fill_from_items(_knn_all(query_vec), token_budget=token_budget)
 
 
 def _elapsed_ms(t0: float) -> int:

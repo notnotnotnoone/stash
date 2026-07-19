@@ -327,6 +327,17 @@ def test_budget_fill_stops_at_token_budget() -> None:
     assert stats["filled"] == web_app.TOKEN_BUDGET // COST_PER_ITEM
 
 
+def test_fill_from_items_respects_a_custom_token_budget() -> None:
+    import web_app
+
+    many_items = [make_item(i, f"item {i}", distance=0.1 + i * 0.0001) for i in range(400)]
+    filled_default, _ = web_app._fill_from_items(many_items)
+    filled_small, stats_small = web_app._fill_from_items(many_items, token_budget=200)
+
+    assert len(filled_small) < len(filled_default)
+    assert stats_small["tokens"] <= 200
+
+
 def test_budget_fill_never_splits_a_tag_group(monkeypatch: pytest.MonkeyPatch) -> None:
     """If any item carrying tag T is in the fill, every item carrying T must be too."""
     import web_app
