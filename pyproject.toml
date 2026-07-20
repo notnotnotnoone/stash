@@ -30,4 +30,4 @@ dev = [
 ]
 
 [tool.uv.sources]
-flexrouter = { path = "C:/projects/router", editable = true }
+flexrouter = { path = "C:/projects/router-v3.1-ai-tier-overhaul", editable = true }

@@ -336,7 +336,7 @@ wheels = [
 [[package]]
 name = "flexrouter"
 version = "0.1.0"
-source = { editable = "C:/projects/router" }
+source = { editable = "C:/projects/router-v3.1-ai-tier-overhaul" }
 dependencies = [
     { name = "click" },
     { name = "httpx" },
@@ -1555,7 +1555,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi" },
-    { name = "flexrouter", editable = "C:/projects/router" },
+    { name = "flexrouter", editable = "C:/projects/router-v3.1-ai-tier-overhaul" },
     { name = "mcp" },
     { name = "numpy" },
     { name = "openai", specifier = ">=1.0.0" },
