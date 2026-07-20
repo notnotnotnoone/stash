@@ -1466,6 +1466,34 @@ def test_chat_router_busy_yields_only_a_failed_terminal_event(client: TestClient
     assert isinstance(events[-1]["error"], str) and events[-1]["error"]
 
 
+def test_chat_pre_reason_pipeline_failure_yields_a_failed_terminal_event() -> None:
+    """If embed/knn/fill/project/serialize raises -- anywhere before the reasoning stage
+    starts -- event_stream must still end in exactly one `failed` frame, never silence.
+
+    This exercises the outer try/except wrapped around the whole embed/fill/project/results
+    section of event_stream, which runs after StreamingResponse has already committed the 200
+    text/event-stream headers. Before that safety net existed, an uncaught exception there
+    killed the generator with no terminal frame at all -- the frontend had already appended a
+    streaming:true assistant turn, so the user would see a "thinking..." bubble stuck forever
+    with no error banner. See docs/superpowers/plans/2026-07-17-sse-streaming-chat.md's "every
+    request ends in exactly one done or failed event" constraint.
+    """
+    import web_app
+
+    with patch("stash.db.embed", side_effect=RuntimeError("embedding service down")):
+        with TestClient(web_app.app) as c:
+            resp = c.post(
+                "/chat", json={"messages": [{"role": "user", "content": "do I have a power bank"}]}
+            )
+
+    assert resp.status_code == 200
+    events = _parse_sse(resp)
+    assert not any(e["type"] == "done" for e in events)
+    assert len(events) == 1
+    assert events[0]["type"] == "failed"
+    assert isinstance(events[0]["error"], str) and events[0]["error"]
+
+
 def test_system_prompt_instructs_length_matched_answers() -> None:
     import web_app
 

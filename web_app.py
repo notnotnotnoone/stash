@@ -618,70 +618,115 @@ async def chat(body: ChatRequest) -> StreamingResponse:
         # Prior turns ride along exactly as the client sent them — no candidate dump re-attached.
         history_msgs = [{"role": m.role, "content": m.content} for m in body.messages[:-1]]
 
-        t0 = time.perf_counter()
-        query_vec = stash.db.embed(query)
-        pipeline.append({
-            "stage": "embed",
-            "ms": _elapsed_ms(t0),
-            "detail": "text-embedding-3-small",
-        })
+        async def _fail(exc, log_msg, *log_args, stage="reason", error=(
+            "I can't answer that right now — the reasoning model is unreachable. "
+            "I won't guess from search distance alone."
+        )):
+            """Log an unrecoverable failure, record it in the pipeline, and yield the terminal
+            `failed` SSE frame. Shared by every failure branch in event_stream — the reasoning
+            stage's router failures and the pre-reason pipeline's outer safety net — so the frame
+            shape and error text can't drift between them. `stage`/`error` let each caller
+            customize the pipeline entry and user-facing message; only the log message otherwise
+            differs per caller. Uses whatever `t0` was most recently set to, so the reported `ms`
+            reflects elapsed time within the stage that actually failed."""
+            logger.exception(log_msg, *log_args)
+            pipeline.append({
+                "stage": stage,
+                "ms": _elapsed_ms(t0),
+                "detail": f"unreachable — {type(exc).__name__}: {exc}",
+            })
+            yield _sse_frame({"type": "failed", "error": error})
 
-        t0 = time.perf_counter()
-        token_budget = _dynamic_token_budget(system_msg, history_msgs)
-        all_items = _knn_all(query_vec)
-        filled, stats = _fill_from_items(all_items, token_budget=token_budget)
-        filled_ids = {it["id"] for it in filled}
-        pipeline.append({
-            "stage": "fill",
-            "ms": _elapsed_ms(t0),
-            "detail": (
-                f"{stats['filled']} of {stats['considered']} items, {stats['tokens'] / 1000:.1f}k "
-                f"tok (budget {token_budget})"
-            ),
-        })
-
-        if not all_items:
-            yield _sse_frame(
-                _blank_done_event("I don't have anything in your inventory yet.", pipeline)
-            )
-            return
-
-        geometry_nearest_item = min(all_items, key=lambda it: it["distance"])
-        geometry_nearest = {
-            "name": geometry_nearest_item["name"],
-            "box_id": geometry_nearest_item["box_id"],
-            "distance": geometry_nearest_item["distance"],
-        }
-
-        # Positions for the projector UI, via the shared cache (see get_projection): refits only
-        # when the DB changed since the last call, instead of every /chat re-running PCA/UMAP.
-        t0 = time.perf_counter()
-        proj = get_projection()
-        forced_refit = False
         try:
-            query_xyz = project_query(np.array(query_vec))
-        except RuntimeError:
-            # Nothing fitted since the last invalidate() (e.g. a concurrent write raced us, or
-            # something outside this module dropped stash.projection's fitted model without our
-            # cache knowing) — force a fresh fit, bypassing our cache, and retry once.
-            forced_refit = True
-            proj = _refit_projection(_db_fingerprint())
-            query_xyz = project_query(np.array(query_vec))
+            t0 = time.perf_counter()
+            query_vec = stash.db.embed(query)
+            pipeline.append({
+                "stage": "embed",
+                "ms": _elapsed_ms(t0),
+                "detail": "text-embedding-3-small",
+            })
 
-        if forced_refit:
-            proj_detail = f"refit {proj['meta']['method']} (query retry), {proj['meta']['n_items']} items"
-        elif proj["hit"]:
-            proj_detail = f"cached, {proj['meta']['n_items']} items"
-        else:
-            proj_detail = f"refit {proj['meta']['method']}, {proj['meta']['n_items']} items"
-        pipeline.append({"stage": "project", "ms": _elapsed_ms(t0), "detail": proj_detail})
+            t0 = time.perf_counter()
+            token_budget = _dynamic_token_budget(system_msg, history_msgs)
+            all_items = _knn_all(query_vec)
+            filled, stats = _fill_from_items(all_items, token_budget=token_budget)
+            filled_ids = {it["id"] for it in filled}
+            pipeline.append({
+                "stage": "fill",
+                "ms": _elapsed_ms(t0),
+                "detail": (
+                    f"{stats['filled']} of {stats['considered']} items, {stats['tokens'] / 1000:.1f}k "
+                    f"tok (budget {token_budget})"
+                ),
+            })
 
-        xyz_by_id = {
-            item_id: [float(x) for x in pos] for item_id, pos in zip(proj["ids"], proj["positions"])
-        }
-        cluster_by_id = dict(zip(proj["ids"], proj["clusters"]))
+            if not all_items:
+                yield _sse_frame(
+                    _blank_done_event("I don't have anything in your inventory yet.", pipeline)
+                )
+                return
 
-        results = _serialize_results(all_items, filled_ids, xyz_by_id, cluster_by_id)
+            geometry_nearest_item = min(all_items, key=lambda it: it["distance"])
+            geometry_nearest = {
+                "name": geometry_nearest_item["name"],
+                "box_id": geometry_nearest_item["box_id"],
+                "distance": geometry_nearest_item["distance"],
+            }
+
+            # Positions for the projector UI, via the shared cache (see get_projection): refits
+            # only when the DB changed since the last call, instead of every /chat re-running
+            # PCA/UMAP.
+            t0 = time.perf_counter()
+            proj = get_projection()
+            forced_refit = False
+            try:
+                query_xyz = project_query(np.array(query_vec))
+            except RuntimeError:
+                # Nothing fitted since the last invalidate() (e.g. a concurrent write raced us,
+                # or something outside this module dropped stash.projection's fitted model
+                # without our cache knowing) — force a fresh fit, bypassing our cache, and retry
+                # once. If this retry also fails, it propagates out to the outer except below,
+                # which turns it into a `failed` frame same as any other pre-reason failure.
+                forced_refit = True
+                proj = _refit_projection(_db_fingerprint())
+                query_xyz = project_query(np.array(query_vec))
+
+            if forced_refit:
+                proj_detail = f"refit {proj['meta']['method']} (query retry), {proj['meta']['n_items']} items"
+            elif proj["hit"]:
+                proj_detail = f"cached, {proj['meta']['n_items']} items"
+            else:
+                proj_detail = f"refit {proj['meta']['method']}, {proj['meta']['n_items']} items"
+            pipeline.append({"stage": "project", "ms": _elapsed_ms(t0), "detail": proj_detail})
+
+            xyz_by_id = {
+                item_id: [float(x) for x in pos]
+                for item_id, pos in zip(proj["ids"], proj["positions"])
+            }
+            cluster_by_id = dict(zip(proj["ids"], proj["clusters"]))
+
+            results = _serialize_results(all_items, filled_ids, xyz_by_id, cluster_by_id)
+        except Exception as exc:
+            # Safety net for the whole embed/fill/project/results section above, which runs
+            # after StreamingResponse has already committed the 200 text/event-stream headers —
+            # any uncaught exception here would otherwise kill the generator with no terminal
+            # frame at all, leaving the frontend's turn stuck in streaming:true forever (see
+            # docs/superpowers/plans/2026-07-17-sse-streaming-chat.md's "every request ends in
+            # exactly one done or failed event" constraint). The inner project_query
+            # RuntimeError/retry above is a separate, legitimate two-attempt retry for a specific
+            # recoverable case (cache miss) and is left untouched; this only catches what's left
+            # uncaught, including a second failure of that retry.
+            async for frame in _fail(
+                exc,
+                "pre-reason pipeline failed for query %r",
+                query,
+                stage="pipeline",
+                error=(
+                    "I hit an internal error preparing your answer. Please try again."
+                ),
+            ):
+                yield frame
+            return
 
         if not filled:
             # Nothing survived the noise prefilter. NO, free and instant — no LLM call.
@@ -741,25 +786,6 @@ async def chat(body: ChatRequest) -> StreamingResponse:
                         event.result.get("model", "unknown")
                         if isinstance(event.result, dict) else "unknown"
                     )
-
-        async def _fail(exc, log_msg, *log_args):
-            """Log an unrecoverable router failure, record it in the pipeline, and yield the
-            terminal `failed` SSE frame. Shared by every attempt-failure branch below so the
-            frame shape and error text can't drift between them; only the log message differs
-            per caller."""
-            logger.exception(log_msg, *log_args)
-            pipeline.append({
-                "stage": "reason",
-                "ms": _elapsed_ms(t0),
-                "detail": f"unreachable — {type(exc).__name__}: {exc}",
-            })
-            yield _sse_frame({
-                "type": "failed",
-                "error": (
-                    "I can't answer that right now — the reasoning model is unreachable. "
-                    "I won't guess from search distance alone."
-                ),
-            })
 
         try:
             async for frame in _stream_attempt(llm_messages):
