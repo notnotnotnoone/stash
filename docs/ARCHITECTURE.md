@@ -314,10 +314,10 @@ flowchart TD
     pre["<b>1. Noise prefilter</b><br/>keep distance &lt;= 1.2<br/>NOISE REMOVAL ONLY —<br/>never a yes/no gate"]
     empty -->|"no"| pre
 
-    walk["<b>2. Budget fill</b><br/>walk nearest-first, add while<br/>tokens + item &lt;= TOKEN_BUDGET 4000<br/>tiktoken cl100k_base on serialize_item<br/>break on first overflow — no packing"]
+    walk["<b>2. Budget fill</b><br/>walk nearest-first, add while<br/>tokens + item &lt;= per-turn token budget<br/>tiktoken cl100k_base on serialize_item<br/>break on first overflow — no packing"]
     pre --> walk
 
-    group["<b>3. Tag-group completion</b><br/>for each tag with a foothold in the fill,<br/>pull in its missing members.<br/>Fits within 4000 × 1.2 → admit all;<br/>else skip → truncated_groups[]<br/>Operates on the PREFILTERED pool only"]
+    group["<b>3. Tag-group completion</b><br/>for each tag with a foothold in the fill,<br/>pull in its missing members.<br/>Fits within budget × 1.2 → admit all;<br/>else skip → truncated_groups[]<br/>Operates on the PREFILTERED pool only"]
     walk --> group
 
     fillstage["<b>STAGE: fill</b> ⏱<br/>detail: 'N of M items, X.Xk tok'"]
@@ -405,10 +405,13 @@ is a wrong answer you never find out about. *Optimise recall only; precision is 
    with **no LLM call** — free and instant (decision 5).
 
 3. **Budget fill** — walk the sorted candidates, adding while the running token count fits
-   `TOKEN_BUDGET = 4000`, measured with `tiktoken` `cl100k_base` over the exact serialized line the
-   model will read. It **breaks** at the first item that doesn't fit rather than skipping ahead to
+   the per-turn token budget, measured with `tiktoken` `cl100k_base` over the exact serialized line
+   the model will read. The budget is calculated dynamically for each request: the actual space
+   available from the LLM provider after accounting for prior conversation history and reserved
+   capacity for the model's reply, capped at the total tokens needed for the entire current
+   inventory. It **breaks** at the first item that doesn't fit rather than skipping ahead to
    pack smaller ones — the ordering is the point, so a greedy knapsack would corrupt it. At the
-   target scale this reaches ~130 of 300 items. Decision 2 puts it bluntly: **"k=5 was the bug;
+   target scale this typically reaches ~130 of 300 items. Decision 2 puts it bluntly: **"k=5 was the bug;
    k=130 is a different animal."**
 
 4. **Tag-group completion — never split a group.** If one shirt is in, all shirts are in, budget
@@ -433,7 +436,7 @@ the vectors never will (and `SYSTEM_PROMPT` tells the model exactly this, in as 
 Group completion guarantees that if any shirt makes the fill, they all do — so the mis-memory
 candidate can never be the one cut. Mechanically: a tag needs a **foothold** (≥1 member already
 filled) before completion considers it, and completion may overshoot the budget by up to
-`GROUP_OVERAGE_TOLERANCE = 0.2` (20%, so 4800 tokens). A group that would blow past that is left
+`GROUP_OVERAGE_TOLERANCE = 0.2` (20% of the calculated per-turn budget). A group that would blow past that is left
 incomplete and named in `stats["truncated_groups"]` rather than letting the fill grow unbounded.
 
 Completion operates on the **post-prefilter pool only** — it can never resurrect an item the 1.2
@@ -681,6 +684,7 @@ erDiagram
         TEXT confidence "DEFAULT 'confirmed' — item-level, a STRING"
         TEXT notes "nullable. 'possibly broken'"
         TEXT added_at "DEFAULT date('now')"
+        INTEGER token_count "computed at save time — the token cost of this item's serialized line"
     }
 
     item_embeddings {
@@ -725,6 +729,11 @@ The canonical item shape, from `OVERHAUL_PLAN.md` (and reproduced in `demo_seed.
 
 Embedded text: **`"shirt, green, spill mark on shoulder"`** — the 0.60 logo is excluded from the
 vector but still displayed and still sent to the model.
+
+Every item row also carries `token_count`, computed once at save time using `tiktoken`'s `cl100k_base`
+encoding over the serialized line the model reads (`serialize_item` output). This makes budget-fill
+computation fast: rather than retokenizing every candidate on every request, the fill walks items
+nearest-first and accumulates their pre-computed `token_count` values until the per-turn budget runs out.
 
 ### Two confidences, two types — a real trap
 
@@ -822,5 +831,5 @@ used by earlier reviews still resolves.
     vector at every confidence level, so the embedded text is `"shirt, green, spill mark on
     shoulder"` — no `color:` / `damage:` prefixes. Consistent with the token-rationing rationale,
     but easy to state imprecisely.
-14. **Group completion has an overage allowance.** The fill can exceed `TOKEN_BUDGET` by up to
-    `GROUP_OVERAGE_TOLERANCE = 0.2` (→ 4800 tokens) to complete a group. 4000 is not a hard ceiling.
+14. **Group completion has an overage allowance.** The fill can exceed the per-turn budget by up to
+    `GROUP_OVERAGE_TOLERANCE = 0.2` (20%) to complete a group. The per-turn budget is not a hard ceiling.
