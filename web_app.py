@@ -603,6 +603,10 @@ async def chat(body: ChatRequest) -> StreamingResponse:
     early-exit paths below.
     """
     async def event_stream():
+        # Assigned before anything else so `_fail`'s `_elapsed_ms(t0)` is always safe to call,
+        # even if the outermost backstop below is ever triggered by an exception raised before
+        # any stage's own `t0 = time.perf_counter()` runs.
+        t0 = time.perf_counter()
         try:
             if not body.messages or body.messages[-1].role != "user":
                 yield _sse_frame(_blank_done_event("Please enter a question."))
