@@ -603,9 +603,12 @@ async def chat(body: ChatRequest) -> StreamingResponse:
     early-exit paths below.
     """
     async def event_stream():
-        # Assigned before anything else so `_fail`'s `_elapsed_ms(t0)` is always safe to call,
-        # even if the outermost backstop below is ever triggered by an exception raised before
-        # any stage's own `t0 = time.perf_counter()` runs.
+        # Assigned before anything else so `_fail`'s `_elapsed_ms(t0)` never NameErrors if the
+        # outer backstop below fires early. Note this alone doesn't make the backstop airtight
+        # for a raise in the two checks immediately below: `_fail` and `query` are themselves
+        # bound later in this scope, so an exception before that point would still escape
+        # unhandled. That's accepted as unreachable in practice (validated Pydantic input,
+        # `.strip()`) — flagged here rather than left implicit.
         t0 = time.perf_counter()
         try:
             if not body.messages or body.messages[-1].role != "user":
