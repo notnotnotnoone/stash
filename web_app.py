@@ -742,6 +742,25 @@ async def chat(body: ChatRequest) -> StreamingResponse:
                         if isinstance(event.result, dict) else "unknown"
                     )
 
+        async def _fail(exc, log_msg, *log_args):
+            """Log an unrecoverable router failure, record it in the pipeline, and yield the
+            terminal `failed` SSE frame. Shared by every attempt-failure branch below so the
+            frame shape and error text can't drift between them; only the log message differs
+            per caller."""
+            logger.exception(log_msg, *log_args)
+            pipeline.append({
+                "stage": "reason",
+                "ms": _elapsed_ms(t0),
+                "detail": f"unreachable — {type(exc).__name__}: {exc}",
+            })
+            yield _sse_frame({
+                "type": "failed",
+                "error": (
+                    "I can't answer that right now — the reasoning model is unreachable. "
+                    "I won't guess from search distance alone."
+                ),
+            })
+
         try:
             async for frame in _stream_attempt(llm_messages):
                 yield frame
@@ -764,38 +783,16 @@ async def chat(body: ChatRequest) -> StreamingResponse:
                 async for frame in _stream_attempt(llm_messages):
                     yield frame
             except Exception as exc:
-                logger.exception(
-                    "router.agenerate_stream failed for query %r (fallback attempt)", query
-                )
-                pipeline.append({
-                    "stage": "reason",
-                    "ms": _elapsed_ms(t0),
-                    "detail": f"unreachable — {type(exc).__name__}: {exc}",
-                })
-                yield _sse_frame({
-                    "type": "failed",
-                    "error": (
-                        "I can't answer that right now — the reasoning model is unreachable. "
-                        "I won't guess from search distance alone."
-                    ),
-                })
+                async for frame in _fail(
+                    exc, "router.agenerate_stream failed for query %r (fallback attempt)", query
+                ):
+                    yield frame
                 return
         except Exception as exc:
             # Every provider failed. Answer neither yes nor no — see the module docstring and
             # v3-contract.md for why this refuses to guess from geometry alone.
-            logger.exception("router.agenerate_stream failed for query %r", query)
-            pipeline.append({
-                "stage": "reason",
-                "ms": _elapsed_ms(t0),
-                "detail": f"unreachable — {type(exc).__name__}: {exc}",
-            })
-            yield _sse_frame({
-                "type": "failed",
-                "error": (
-                    "I can't answer that right now — the reasoning model is unreachable. "
-                    "I won't guess from search distance alone."
-                ),
-            })
+            async for frame in _fail(exc, "router.agenerate_stream failed for query %r", query):
+                yield frame
             return
 
         answer = "".join(answer_parts)
