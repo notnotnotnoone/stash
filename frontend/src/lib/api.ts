@@ -9,7 +9,7 @@
  *  catching and rendering the error; a failed chat turn must never blank the
  *  map (see App.tsx).
  */
-import type { ChatMessage, ChatResponse, ItemsResponse } from "@/types";
+import type { ChatMessage, ChatStreamEvent, ItemsResponse } from "@/types";
 
 /** fetch() itself throws a bare `TypeError: Failed to fetch` (Chrome) /
  *  `NetworkError when attempting to fetch resource.` (Firefox) when the
@@ -59,10 +59,57 @@ export async function fetchItems(): Promise<ItemsResponse> {
   return requestJson<ItemsResponse>("/items");
 }
 
-export async function chat(messages: ChatMessage[]): Promise<ChatResponse> {
-  return requestJson<ChatResponse>("/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ messages }),
-  });
+/** SSE frames are separated by a blank line; each is `data: <json>`. A
+ *  chunk from the stream reader can split a frame across two reads (or
+ *  bundle multiple frames into one), so this buffers partial input across
+ *  calls rather than assuming one read = one frame. */
+function parseSseChunk(buffer: string): { events: ChatStreamEvent[]; rest: string } {
+  const parts = buffer.split("\n\n");
+  const rest = parts.pop() ?? "";
+  const events: ChatStreamEvent[] = [];
+  for (const part of parts) {
+    const line = part.trim();
+    if (!line) continue;
+    if (!line.startsWith("data: ")) continue;
+    events.push(JSON.parse(line.slice("data: ".length)) as ChatStreamEvent);
+  }
+  return { events, rest };
+}
+
+export async function chat(
+  messages: ChatMessage[],
+  onEvent: (event: ChatStreamEvent) => void,
+): Promise<void> {
+  let resp: Response;
+  try {
+    resp = await fetch("/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages }),
+    });
+  } catch (cause) {
+    console.error("[api] network failure", { url: "/chat", cause });
+    throw new Error(
+      `Could not reach /chat — is the backend running? ` +
+        `(${cause instanceof Error ? cause.message : String(cause)})`,
+    );
+  }
+
+  if (!resp.ok || !resp.body) {
+    const body = await resp.text().catch(() => "");
+    console.error("[api] HTTP error", { url: "/chat", status: resp.status, body });
+    throw new Error(`${resp.status} ${resp.statusText} from /chat` + (body ? ` — ${body}` : ""));
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parsed = parseSseChunk(buffer);
+    buffer = parsed.rest;
+    for (const event of parsed.events) onEvent(event);
+  }
 }

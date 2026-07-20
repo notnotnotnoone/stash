@@ -113,3 +113,43 @@ export interface ItemsResponse {
   tags: string[];
   projection: ProjectionMeta | null;
 }
+
+export interface AttemptEvent {
+  type: "attempt";
+  attempt: number;
+  max_attempts: number;
+  provider: string;
+  model: string;
+}
+
+export interface AttemptFailedEvent {
+  type: "attempt_failed";
+  attempt: number;
+  max_attempts: number;
+  provider: string;
+  model: string;
+  reason: "rate_limited" | "provider_error";
+}
+
+export interface DeltaEvent {
+  type: "delta";
+  text: string;
+}
+
+/** Same fields ChatResponse always had, plus the `type` discriminant --
+ *  this IS the terminal-success SSE event's payload. */
+export interface DoneEvent extends ChatResponse {
+  type: "done";
+}
+
+export interface FailedEvent {
+  type: "failed";
+  error: string;
+}
+
+export type ChatStreamEvent =
+  | AttemptEvent
+  | AttemptFailedEvent
+  | DeltaEvent
+  | DoneEvent
+  | FailedEvent;

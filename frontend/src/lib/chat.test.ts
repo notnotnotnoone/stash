@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   appendAssistantTurn,
   appendUserTurn,
+  applyStreamEvent,
+  startAssistantTurn,
   turnsToMessages,
   type ChatTurn,
 } from "@/lib/chat";
@@ -81,5 +83,66 @@ describe("appendAssistantTurn", () => {
     const next = appendAssistantTurn([], response);
 
     expect(next[0].geometryNearest).toBeNull();
+  });
+});
+
+describe("startAssistantTurn + applyStreamEvent", () => {
+  it("records retry progress from attempt/attempt_failed events", () => {
+    let turns = startAssistantTurn([]);
+    turns = applyStreamEvent(turns, {
+      type: "attempt", attempt: 1, max_attempts: 21, provider: "groq", model: "llama-3.3-70b-versatile",
+    });
+    expect(turns[0].retryStatus).toEqual({ attempt: 1, maxAttempts: 21, provider: "groq", model: "llama-3.3-70b-versatile" });
+    turns = applyStreamEvent(turns, {
+      type: "attempt_failed", attempt: 1, max_attempts: 21, provider: "groq", model: "llama-3.3-70b-versatile", reason: "rate_limited",
+    });
+    expect(turns[0].retryStatus?.attempt).toBe(1);
+  });
+
+  it("appends delta text and clears retryStatus once text starts", () => {
+    let turns = startAssistantTurn([]);
+    turns = applyStreamEvent(turns, { type: "attempt", attempt: 1, max_attempts: 21, provider: "p", model: "m" });
+    turns = applyStreamEvent(turns, { type: "delta", text: "The " });
+    turns = applyStreamEvent(turns, { type: "delta", text: "camping gear you're missing..." });
+    expect(turns[0].content).toBe("The camping gear you're missing...");
+    expect(turns[0].retryStatus).toBeNull();
+  });
+
+  it("done finalizes the turn and clears streaming", () => {
+    let turns = startAssistantTurn([]);
+    turns = applyStreamEvent(turns, { type: "delta", text: "Yes." });
+    turns = applyStreamEvent(turns, {
+      type: "done", answer: "Yes.", query_xyz: [0, 0, 0], geometry_nearest: null,
+      results: [], pipeline: [], prompt_sent: "", location_photo: null, error: null,
+    });
+    expect(turns[0]).toMatchObject({ content: "Yes.", streaming: false, retryStatus: null });
+  });
+
+  it("done with no prior deltas uses the event's answer field directly", () => {
+    let turns = startAssistantTurn([]);
+    turns = applyStreamEvent(turns, {
+      type: "done", answer: "Please enter a question.", query_xyz: [0, 0, 0],
+      geometry_nearest: null, results: [], pipeline: [], prompt_sent: "",
+      location_photo: null, error: null,
+    });
+    expect(turns[0].content).toBe("Please enter a question.");
+  });
+
+  it("failed marks the turn as failed and renders the error as content — never blank", () => {
+    let turns = startAssistantTurn([]);
+    turns = applyStreamEvent(turns, { type: "attempt", attempt: 5, max_attempts: 21, provider: "p", model: "m" });
+    turns = applyStreamEvent(turns, {
+      type: "failed",
+      error: "I can't answer that right now — the reasoning model is unreachable.",
+    });
+    expect(turns[0]).toMatchObject({
+      failed: true,
+      streaming: false,
+      content: "I can't answer that right now — the reasoning model is unreachable.",
+    });
+  });
+
+  it("applyStreamEvent on an empty turns array is a no-op, not a crash", () => {
+    expect(applyStreamEvent([], { type: "delta", text: "x" })).toEqual([]);
   });
 });
