@@ -603,247 +603,265 @@ async def chat(body: ChatRequest) -> StreamingResponse:
     early-exit paths below.
     """
     async def event_stream():
-        if not body.messages or body.messages[-1].role != "user":
-            yield _sse_frame(_blank_done_event("Please enter a question."))
-            return
-
-        query = body.messages[-1].content.strip()
-        if not query:
-            yield _sse_frame(_blank_done_event("Please enter a question."))
-            return
-
-        pipeline = []
-
-        system_msg = {"role": "system", "content": SYSTEM_PROMPT}
-        # Prior turns ride along exactly as the client sent them — no candidate dump re-attached.
-        history_msgs = [{"role": m.role, "content": m.content} for m in body.messages[:-1]]
-
-        async def _fail(exc, log_msg, *log_args, stage="reason", error=(
-            "I can't answer that right now — the reasoning model is unreachable. "
-            "I won't guess from search distance alone."
-        )):
-            """Log an unrecoverable failure, record it in the pipeline, and yield the terminal
-            `failed` SSE frame. Shared by every failure branch in event_stream — the reasoning
-            stage's router failures and the pre-reason pipeline's outer safety net — so the frame
-            shape and error text can't drift between them. `stage`/`error` let each caller
-            customize the pipeline entry and user-facing message; only the log message otherwise
-            differs per caller. Uses whatever `t0` was most recently set to, so the reported `ms`
-            reflects elapsed time within the stage that actually failed."""
-            logger.exception(log_msg, *log_args)
-            pipeline.append({
-                "stage": stage,
-                "ms": _elapsed_ms(t0),
-                "detail": f"unreachable — {type(exc).__name__}: {exc}",
-            })
-            yield _sse_frame({"type": "failed", "error": error})
-
         try:
-            t0 = time.perf_counter()
-            query_vec = stash.db.embed(query)
-            pipeline.append({
-                "stage": "embed",
-                "ms": _elapsed_ms(t0),
-                "detail": "text-embedding-3-small",
-            })
-
-            t0 = time.perf_counter()
-            token_budget = _dynamic_token_budget(system_msg, history_msgs)
-            all_items = _knn_all(query_vec)
-            filled, stats = _fill_from_items(all_items, token_budget=token_budget)
-            filled_ids = {it["id"] for it in filled}
-            pipeline.append({
-                "stage": "fill",
-                "ms": _elapsed_ms(t0),
-                "detail": (
-                    f"{stats['filled']} of {stats['considered']} items, {stats['tokens'] / 1000:.1f}k "
-                    f"tok (budget {token_budget})"
-                ),
-            })
-
-            if not all_items:
-                yield _sse_frame(
-                    _blank_done_event("I don't have anything in your inventory yet.", pipeline)
-                )
+            if not body.messages or body.messages[-1].role != "user":
+                yield _sse_frame(_blank_done_event("Please enter a question."))
                 return
 
-            geometry_nearest_item = min(all_items, key=lambda it: it["distance"])
-            geometry_nearest = {
-                "name": geometry_nearest_item["name"],
-                "box_id": geometry_nearest_item["box_id"],
-                "distance": geometry_nearest_item["distance"],
-            }
+            query = body.messages[-1].content.strip()
+            if not query:
+                yield _sse_frame(_blank_done_event("Please enter a question."))
+                return
 
-            # Positions for the projector UI, via the shared cache (see get_projection): refits
-            # only when the DB changed since the last call, instead of every /chat re-running
-            # PCA/UMAP.
-            t0 = time.perf_counter()
-            proj = get_projection()
-            forced_refit = False
+            pipeline = []
+
+            system_msg = {"role": "system", "content": SYSTEM_PROMPT}
+            # Prior turns ride along exactly as the client sent them — no candidate dump re-attached.
+            history_msgs = [{"role": m.role, "content": m.content} for m in body.messages[:-1]]
+
+            async def _fail(exc, log_msg, *log_args, stage="reason", error=(
+                "I can't answer that right now — the reasoning model is unreachable. "
+                "I won't guess from search distance alone."
+            )):
+                """Log an unrecoverable failure, record it in the pipeline, and yield the terminal
+                `failed` SSE frame. Shared by every failure branch in event_stream — the reasoning
+                stage's router failures and the pre-reason pipeline's outer safety net — so the frame
+                shape and error text can't drift between them. `stage`/`error` let each caller
+                customize the pipeline entry and user-facing message; only the log message otherwise
+                differs per caller. Uses whatever `t0` was most recently set to, so the reported `ms`
+                reflects elapsed time within the stage that actually failed."""
+                logger.exception(log_msg, *log_args)
+                pipeline.append({
+                    "stage": stage,
+                    "ms": _elapsed_ms(t0),
+                    "detail": f"unreachable — {type(exc).__name__}: {exc}",
+                })
+                yield _sse_frame({"type": "failed", "error": error})
+
             try:
-                query_xyz = project_query(np.array(query_vec))
-            except RuntimeError:
-                # Nothing fitted since the last invalidate() (e.g. a concurrent write raced us,
-                # or something outside this module dropped stash.projection's fitted model
-                # without our cache knowing) — force a fresh fit, bypassing our cache, and retry
-                # once. If this retry also fails, it propagates out to the outer except below,
-                # which turns it into a `failed` frame same as any other pre-reason failure.
-                forced_refit = True
-                proj = _refit_projection(_db_fingerprint())
-                query_xyz = project_query(np.array(query_vec))
+                t0 = time.perf_counter()
+                query_vec = stash.db.embed(query)
+                pipeline.append({
+                    "stage": "embed",
+                    "ms": _elapsed_ms(t0),
+                    "detail": "text-embedding-3-small",
+                })
 
-            if forced_refit:
-                proj_detail = f"refit {proj['meta']['method']} (query retry), {proj['meta']['n_items']} items"
-            elif proj["hit"]:
-                proj_detail = f"cached, {proj['meta']['n_items']} items"
-            else:
-                proj_detail = f"refit {proj['meta']['method']}, {proj['meta']['n_items']} items"
-            pipeline.append({"stage": "project", "ms": _elapsed_ms(t0), "detail": proj_detail})
+                t0 = time.perf_counter()
+                token_budget = _dynamic_token_budget(system_msg, history_msgs)
+                all_items = _knn_all(query_vec)
+                filled, stats = _fill_from_items(all_items, token_budget=token_budget)
+                filled_ids = {it["id"] for it in filled}
+                pipeline.append({
+                    "stage": "fill",
+                    "ms": _elapsed_ms(t0),
+                    "detail": (
+                        f"{stats['filled']} of {stats['considered']} items, {stats['tokens'] / 1000:.1f}k "
+                        f"tok (budget {token_budget})"
+                    ),
+                })
 
-            xyz_by_id = {
-                item_id: [float(x) for x in pos]
-                for item_id, pos in zip(proj["ids"], proj["positions"])
-            }
-            cluster_by_id = dict(zip(proj["ids"], proj["clusters"]))
+                if not all_items:
+                    yield _sse_frame(
+                        _blank_done_event("I don't have anything in your inventory yet.", pipeline)
+                    )
+                    return
 
-            results = _serialize_results(all_items, filled_ids, xyz_by_id, cluster_by_id)
-        except Exception as exc:
-            # Safety net for the whole embed/fill/project/results section above, which runs
-            # after StreamingResponse has already committed the 200 text/event-stream headers —
-            # any uncaught exception here would otherwise kill the generator with no terminal
-            # frame at all, leaving the frontend's turn stuck in streaming:true forever (see
-            # docs/superpowers/plans/2026-07-17-sse-streaming-chat.md's "every request ends in
-            # exactly one done or failed event" constraint). The inner project_query
-            # RuntimeError/retry above is a separate, legitimate two-attempt retry for a specific
-            # recoverable case (cache miss) and is left untouched; this only catches what's left
-            # uncaught, including a second failure of that retry.
-            async for frame in _fail(
-                exc,
-                "pre-reason pipeline failed for query %r",
-                query,
-                stage="pipeline",
-                error=(
-                    "I hit an internal error preparing your answer. Please try again."
-                ),
-            ):
-                yield frame
-            return
+                geometry_nearest_item = min(all_items, key=lambda it: it["distance"])
+                geometry_nearest = {
+                    "name": geometry_nearest_item["name"],
+                    "box_id": geometry_nearest_item["box_id"],
+                    "distance": geometry_nearest_item["distance"],
+                }
 
-        if not filled:
-            # Nothing survived the noise prefilter. NO, free and instant — no LLM call.
-            pipeline.append({"stage": "reason", "ms": 0, "detail": "skipped — empty fill"})
+                # Positions for the projector UI, via the shared cache (see get_projection): refits
+                # only when the DB changed since the last call, instead of every /chat re-running
+                # PCA/UMAP.
+                t0 = time.perf_counter()
+                proj = get_projection()
+                forced_refit = False
+                try:
+                    query_xyz = project_query(np.array(query_vec))
+                except RuntimeError:
+                    # Nothing fitted since the last invalidate() (e.g. a concurrent write raced us,
+                    # or something outside this module dropped stash.projection's fitted model
+                    # without our cache knowing) — force a fresh fit, bypassing our cache, and retry
+                    # once. If this retry also fails, it propagates out to the outer except below,
+                    # which turns it into a `failed` frame same as any other pre-reason failure.
+                    forced_refit = True
+                    proj = _refit_projection(_db_fingerprint())
+                    query_xyz = project_query(np.array(query_vec))
+
+                if forced_refit:
+                    proj_detail = f"refit {proj['meta']['method']} (query retry), {proj['meta']['n_items']} items"
+                elif proj["hit"]:
+                    proj_detail = f"cached, {proj['meta']['n_items']} items"
+                else:
+                    proj_detail = f"refit {proj['meta']['method']}, {proj['meta']['n_items']} items"
+                pipeline.append({"stage": "project", "ms": _elapsed_ms(t0), "detail": proj_detail})
+
+                xyz_by_id = {
+                    item_id: [float(x) for x in pos]
+                    for item_id, pos in zip(proj["ids"], proj["positions"])
+                }
+                cluster_by_id = dict(zip(proj["ids"], proj["clusters"]))
+
+                results = _serialize_results(all_items, filled_ids, xyz_by_id, cluster_by_id)
+            except Exception as exc:
+                # Safety net for the whole embed/fill/project/results section above, which runs
+                # after StreamingResponse has already committed the 200 text/event-stream headers —
+                # any uncaught exception here would otherwise kill the generator with no terminal
+                # frame at all, leaving the frontend's turn stuck in streaming:true forever (see
+                # docs/superpowers/plans/2026-07-17-sse-streaming-chat.md's "every request ends in
+                # exactly one done or failed event" constraint). The inner project_query
+                # RuntimeError/retry above is a separate, legitimate two-attempt retry for a specific
+                # recoverable case (cache miss) and is left untouched; this only catches what's left
+                # uncaught, including a second failure of that retry.
+                async for frame in _fail(
+                    exc,
+                    "pre-reason pipeline failed for query %r",
+                    query,
+                    stage="pipeline",
+                    error=(
+                        "I hit an internal error preparing your answer. Please try again."
+                    ),
+                ):
+                    yield frame
+                return
+
+            if not filled:
+                # Nothing survived the noise prefilter. NO, free and instant — no LLM call.
+                pipeline.append({"stage": "reason", "ms": 0, "detail": "skipped — empty fill"})
+                yield _sse_frame({
+                    "type": "done",
+                    "answer": "No, I don't see that in your inventory.",
+                    "query_xyz": [float(x) for x in query_xyz],
+                    "geometry_nearest": geometry_nearest,
+                    "results": results,
+                    "pipeline": pipeline,
+                    "prompt_sent": "",
+                    "location_photo": None,
+                    "error": None,
+                })
+                return
+
+            prompt_sent = _build_user_message(query, filled)
+            # Only the final user message (this turn's) gets prompt_sent (query + fill) as its content.
+            final_user_msg = {"role": "user", "content": prompt_sent}
+            llm_messages = [system_msg, *history_msgs, final_user_msg]
+
+            t0 = time.perf_counter()
+            answer_parts: list[str] = []
+            model_detail = "unknown"
+
+            async def _stream_attempt(messages):
+                """Run one router.agenerate_stream attempt: forward attempt/attempt_failed/delta
+                frames as they arrive and collect the answer text (into answer_parts) and the
+                model detail (into model_detail) for the caller to use once the attempt finishes.
+                Raises RouterBusy — or whatever else the router raises — straight through; the
+                caller decides what an attempt failure means."""
+                nonlocal model_detail
+                async for event in router.agenerate_stream(messages=messages, tier="default"):
+                    if isinstance(event, AttemptEvent):
+                        yield _sse_frame({
+                            "type": "attempt",
+                            "attempt": event.attempt,
+                            "max_attempts": event.max_attempts,
+                            "provider": event.provider,
+                            "model": event.model,
+                        })
+                    elif isinstance(event, AttemptFailedEvent):
+                        yield _sse_frame({
+                            "type": "attempt_failed",
+                            "attempt": event.attempt,
+                            "max_attempts": event.max_attempts,
+                            "provider": event.provider,
+                            "model": event.model,
+                            "reason": event.reason,
+                        })
+                    elif isinstance(event, DeltaEvent):
+                        answer_parts.append(event.text)
+                        yield _sse_frame({"type": "delta", "text": event.text})
+                    elif isinstance(event, DoneEvent):
+                        model_detail = (
+                            event.result.get("model", "unknown")
+                            if isinstance(event.result, dict) else "unknown"
+                        )
+
+            try:
+                async for frame in _stream_attempt(llm_messages):
+                    yield frame
+            except RouterBusy:
+                # The dynamically-sized attempt above was refused by every model in the tier's
+                # available pool. Retry exactly once at the fixed, known-safe FALLBACK_TOKEN_BUDGET —
+                # never a gradual shrink, since each attempt already costs a full retry cascade (see
+                # the V3.1 design spec §3 step 8).
+                logger.warning(
+                    "dynamic-budget attempt exhausted tier 'default', retrying at FALLBACK_TOKEN_BUDGET"
+                )
+                filled, stats = _fill_from_items(all_items, token_budget=FALLBACK_TOKEN_BUDGET)
+                filled_ids = {it["id"] for it in filled}
+                results = _serialize_results(all_items, filled_ids, xyz_by_id, cluster_by_id)
+                prompt_sent = _build_user_message(query, filled)
+                final_user_msg = {"role": "user", "content": prompt_sent}
+                llm_messages = [system_msg, *history_msgs, final_user_msg]
+                answer_parts = []
+                try:
+                    async for frame in _stream_attempt(llm_messages):
+                        yield frame
+                except Exception as exc:
+                    async for frame in _fail(
+                        exc, "router.agenerate_stream failed for query %r (fallback attempt)", query
+                    ):
+                        yield frame
+                    return
+            except Exception as exc:
+                # Every provider failed. Answer neither yes nor no — see the module docstring and
+                # v3-contract.md for why this refuses to guess from geometry alone.
+                async for frame in _fail(exc, "router.agenerate_stream failed for query %r", query):
+                    yield frame
+                return
+
+            answer = "".join(answer_parts)
+            pipeline.append({"stage": "reason", "ms": _elapsed_ms(t0), "detail": model_detail})
+
+            # The location photo is the UI's "here it is" — the whole payoff of a positive answer.
+            # We only reach this point once something actually judged the candidates (a total
+            # failure returns above, via the `failed` frame, without ever getting here) — so there
+            # is always a real find to point at.
+            location_photo = None
+            photo_path = filled[0].get("location_photo")
+            if photo_path and Path(BASE_DIR / photo_path).exists():
+                location_photo = photo_path
+
             yield _sse_frame({
                 "type": "done",
-                "answer": "No, I don't see that in your inventory.",
+                "answer": answer,
                 "query_xyz": [float(x) for x in query_xyz],
                 "geometry_nearest": geometry_nearest,
                 "results": results,
                 "pipeline": pipeline,
-                "prompt_sent": "",
-                "location_photo": None,
+                "prompt_sent": prompt_sent,
+                "location_photo": location_photo,
                 "error": None,
             })
-            return
-
-        prompt_sent = _build_user_message(query, filled)
-        # Only the final user message (this turn's) gets prompt_sent (query + fill) as its content.
-        final_user_msg = {"role": "user", "content": prompt_sent}
-        llm_messages = [system_msg, *history_msgs, final_user_msg]
-
-        t0 = time.perf_counter()
-        answer_parts: list[str] = []
-        model_detail = "unknown"
-
-        async def _stream_attempt(messages):
-            """Run one router.agenerate_stream attempt: forward attempt/attempt_failed/delta
-            frames as they arrive and collect the answer text (into answer_parts) and the
-            model detail (into model_detail) for the caller to use once the attempt finishes.
-            Raises RouterBusy — or whatever else the router raises — straight through; the
-            caller decides what an attempt failure means."""
-            nonlocal model_detail
-            async for event in router.agenerate_stream(messages=messages, tier="default"):
-                if isinstance(event, AttemptEvent):
-                    yield _sse_frame({
-                        "type": "attempt",
-                        "attempt": event.attempt,
-                        "max_attempts": event.max_attempts,
-                        "provider": event.provider,
-                        "model": event.model,
-                    })
-                elif isinstance(event, AttemptFailedEvent):
-                    yield _sse_frame({
-                        "type": "attempt_failed",
-                        "attempt": event.attempt,
-                        "max_attempts": event.max_attempts,
-                        "provider": event.provider,
-                        "model": event.model,
-                        "reason": event.reason,
-                    })
-                elif isinstance(event, DeltaEvent):
-                    answer_parts.append(event.text)
-                    yield _sse_frame({"type": "delta", "text": event.text})
-                elif isinstance(event, DoneEvent):
-                    model_detail = (
-                        event.result.get("model", "unknown")
-                        if isinstance(event.result, dict) else "unknown"
-                    )
-
-        try:
-            async for frame in _stream_attempt(llm_messages):
-                yield frame
-        except RouterBusy:
-            # The dynamically-sized attempt above was refused by every model in the tier's
-            # available pool. Retry exactly once at the fixed, known-safe FALLBACK_TOKEN_BUDGET —
-            # never a gradual shrink, since each attempt already costs a full retry cascade (see
-            # the V3.1 design spec §3 step 8).
-            logger.warning(
-                "dynamic-budget attempt exhausted tier 'default', retrying at FALLBACK_TOKEN_BUDGET"
-            )
-            filled, stats = _fill_from_items(all_items, token_budget=FALLBACK_TOKEN_BUDGET)
-            filled_ids = {it["id"] for it in filled}
-            results = _serialize_results(all_items, filled_ids, xyz_by_id, cluster_by_id)
-            prompt_sent = _build_user_message(query, filled)
-            final_user_msg = {"role": "user", "content": prompt_sent}
-            llm_messages = [system_msg, *history_msgs, final_user_msg]
-            answer_parts = []
-            try:
-                async for frame in _stream_attempt(llm_messages):
-                    yield frame
-            except Exception as exc:
-                async for frame in _fail(
-                    exc, "router.agenerate_stream failed for query %r (fallback attempt)", query
-                ):
-                    yield frame
-                return
         except Exception as exc:
-            # Every provider failed. Answer neither yes nor no — see the module docstring and
-            # v3-contract.md for why this refuses to guess from geometry alone.
-            async for frame in _fail(exc, "router.agenerate_stream failed for query %r", query):
+            # Backstop for the two remaining gaps identified in the second-round review: the
+            # `_build_user_message` call on the main path (after the pipeline try/except above
+            # closes, before the reasoning try/except opens) and the re-fill/re-serialize/
+            # `_build_user_message` calls at the top of the RouterBusy fallback branch (before
+            # its own inner try/except). Both run outside any narrower handler, so an exception
+            # there would otherwise kill the generator with no terminal frame at all. This is a
+            # true last resort: every other `except` above already calls `_fail(...)` and
+            # `return`s on its own, so by the time control would reach here, either a frame was
+            # already yielded and the generator already returned (never falling through to this
+            # `except`), or nothing was caught below at all — this only fires for exceptions in
+            # the previously-unguarded gaps themselves.
+            async for frame in _fail(
+                exc, "unhandled error in /chat event_stream for query %r", query
+            ):
                 yield frame
             return
-
-        answer = "".join(answer_parts)
-        pipeline.append({"stage": "reason", "ms": _elapsed_ms(t0), "detail": model_detail})
-
-        # The location photo is the UI's "here it is" — the whole payoff of a positive answer.
-        # We only reach this point once something actually judged the candidates (a total
-        # failure returns above, via the `failed` frame, without ever getting here) — so there
-        # is always a real find to point at.
-        location_photo = None
-        photo_path = filled[0].get("location_photo")
-        if photo_path and Path(BASE_DIR / photo_path).exists():
-            location_photo = photo_path
-
-        yield _sse_frame({
-            "type": "done",
-            "answer": answer,
-            "query_xyz": [float(x) for x in query_xyz],
-            "geometry_nearest": geometry_nearest,
-            "results": results,
-            "pipeline": pipeline,
-            "prompt_sent": prompt_sent,
-            "location_photo": location_photo,
-            "error": None,
-        })
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 

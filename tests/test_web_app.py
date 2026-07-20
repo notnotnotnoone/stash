@@ -1494,6 +1494,36 @@ def test_chat_pre_reason_pipeline_failure_yields_a_failed_terminal_event() -> No
     assert isinstance(events[0]["error"], str) and events[0]["error"]
 
 
+def test_chat_build_user_message_failure_yields_a_failed_terminal_event(
+    client: TestClient,
+) -> None:
+    """_build_user_message runs in two spots inside event_stream that sit outside every
+    narrower try/except: the main path (after the pipeline try/except closes, before the
+    reasoning try/except opens) and the top of the RouterBusy fallback branch (before its own
+    inner try/except). Neither gap is covered by the pipeline-stage or reasoning-stage handlers,
+    so this exercises the outer, whole-function backstop try/except instead -- if it raises here,
+    event_stream must still end in exactly one `failed` frame, never silence and never a `done`
+    event.
+
+    Uses the `client` fixture (seeded FAKE_ITEMS) rather than a bare TestClient, since an empty
+    inventory would short-circuit through the `not filled` branch before ever reaching
+    `_build_user_message` and this test would pass for the wrong reason.
+    """
+    import web_app
+
+    with patch.object(web_app, "_build_user_message", side_effect=RuntimeError("boom")):
+        resp = client.post(
+            "/chat", json={"messages": [{"role": "user", "content": "do I have a power bank"}]}
+        )
+
+    assert resp.status_code == 200
+    events = _parse_sse(resp)
+    assert not any(e["type"] == "done" for e in events)
+    assert len(events) == 1
+    assert events[0]["type"] == "failed"
+    assert isinstance(events[0]["error"], str) and events[0]["error"]
+
+
 def test_system_prompt_instructs_length_matched_answers() -> None:
     import web_app
 
