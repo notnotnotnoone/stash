@@ -135,6 +135,11 @@ def client():
         patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
         patch("stash.db.embed", return_value=FAKE_VECTOR),
         patch.object(web_app.router, "generate", return_value=FAKE_LLM_RESPONSE),
+        patch.object(
+            web_app.router, "remaining_capacity",
+            return_value={"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 1_000_000}},
+        ),
+        patch.object(web_app, "_inventory_ceiling", return_value=1_000_000),
         patch.object(web_app, "project_items", side_effect=_fake_project_items),
         patch.object(web_app, "project_query", return_value=np.array([1.0, 2.0, 3.0])),
         patch.object(web_app, "cluster_items", side_effect=_fake_cluster_items),
@@ -282,6 +287,11 @@ def test_everything_beyond_prefilter_returns_no_without_llm_call() -> None:
         patch.object(web_app, "_knn_all", return_value=far_items),
         patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
         patch("stash.db.embed", return_value=FAKE_VECTOR),
+        patch.object(
+            web_app.router, "remaining_capacity",
+            return_value={"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 1_000_000}},
+        ),
+        patch.object(web_app, "_inventory_ceiling", return_value=1_000_000),
         patch.object(web_app, "project_items", side_effect=_fake_project_items),
         patch.object(web_app, "project_query", return_value=np.array([0.0, 0.0, 0.0])),
         patch.object(web_app.router, "generate") as mock_generate,
@@ -438,6 +448,11 @@ def test_geometry_nearest_is_true_min_distance_even_when_model_disagrees() -> No
         patch.object(web_app, "_knn_all", return_value=items),
         patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
         patch("stash.db.embed", return_value=FAKE_VECTOR),
+        patch.object(
+            web_app.router, "remaining_capacity",
+            return_value={"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 1_000_000}},
+        ),
+        patch.object(web_app, "_inventory_ceiling", return_value=1_000_000),
         patch.object(web_app, "project_items", side_effect=_fake_project_items),
         patch.object(web_app, "project_query", return_value=np.array([0.0, 0.0, 0.0])),
         patch.object(web_app.router, "generate", return_value=llm_response),
@@ -503,6 +518,11 @@ def client_post_via_fixture(items):
         ),
         patch("stash.db.embed", return_value=FAKE_VECTOR),
         patch.object(web_app.router, "generate", return_value=FAKE_LLM_RESPONSE),
+        patch.object(
+            web_app.router, "remaining_capacity",
+            return_value={"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 1_000_000}},
+        ),
+        patch.object(web_app, "_inventory_ceiling", return_value=1_000_000),
         patch.object(web_app, "project_items", side_effect=_fake_project_items),
         patch.object(web_app, "project_query", return_value=np.array([1.0, 2.0, 3.0])),
     ):
@@ -530,6 +550,11 @@ def test_search_missing_photo_returns_null_location_photo() -> None:
         patch.object(web_app, "_all_item_vectors", return_value=([99], np.zeros((1, 1536)))),
         patch("stash.db.embed", return_value=FAKE_VECTOR),
         patch.object(web_app.router, "generate", return_value=FAKE_LLM_RESPONSE),
+        patch.object(
+            web_app.router, "remaining_capacity",
+            return_value={"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 1_000_000}},
+        ),
+        patch.object(web_app, "_inventory_ceiling", return_value=1_000_000),
         patch.object(web_app, "project_items", side_effect=_fake_project_items),
         patch.object(web_app, "project_query", return_value=np.array([0.0, 0.0, 0.0])),
     ):
@@ -552,6 +577,11 @@ def test_search_empty_inventory_preserves_measured_pipeline() -> None:
     with (
         patch.object(web_app, "_knn_all", return_value=[]),
         patch("stash.db.embed", return_value=FAKE_VECTOR),
+        patch.object(
+            web_app.router, "remaining_capacity",
+            return_value={"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 1_000_000}},
+        ),
+        patch.object(web_app, "_inventory_ceiling", return_value=1_000_000),
     ):
         with TestClient(web_app.app) as c:
             resp = c.post("/chat", json={"messages": [{"role": "user", "content": "do I have a screwdriver"}]})
@@ -1192,3 +1222,102 @@ def test_dynamic_token_budget_falls_back_when_nobody_is_available(
     budget = web_app._dynamic_token_budget({"role": "system", "content": "x"}, [])
 
     assert budget == web_app.FALLBACK_TOKEN_BUDGET
+
+
+def test_chat_retries_with_fallback_budget_when_dynamic_attempt_is_refused() -> None:
+    import web_app
+    from flexrouter import RouterBusy
+
+    call_count = {"n": 0}
+
+    def _generate(messages, tier):
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            raise RouterBusy("tier 'default' unavailable")
+        return FAKE_LLM_RESPONSE
+
+    with (
+        patch.object(web_app, "_knn_all", return_value=FAKE_ITEMS),
+        patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
+        patch("stash.db.embed", return_value=FAKE_VECTOR),
+        patch.object(web_app.router, "generate", side_effect=_generate),
+        patch.object(
+            web_app.router, "remaining_capacity",
+            return_value={"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 10_000_000}},
+        ),
+        patch.object(web_app, "_inventory_ceiling", return_value=1_000_000),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items),
+        patch.object(web_app, "project_query", return_value=np.array([1.0, 2.0, 3.0])),
+        patch.object(web_app, "cluster_items", side_effect=_fake_cluster_items),
+        patch("web_app.Path.exists", return_value=True),
+    ):
+        with TestClient(web_app.app) as c:
+            resp = c.post(
+                "/chat", json={"messages": [{"role": "user", "content": "do I have a power bank"}]}
+            )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["answer"] == "Yes — you have a power bank in SHED-01, shed top shelf."
+    assert body["error"] is None
+    assert call_count["n"] == 2
+
+
+def test_chat_fallback_attempt_also_failing_surfaces_the_unreachable_refusal() -> None:
+    import web_app
+    from flexrouter import RouterBusy
+
+    with (
+        patch.object(web_app, "_knn_all", return_value=FAKE_ITEMS),
+        patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
+        patch("stash.db.embed", return_value=FAKE_VECTOR),
+        patch.object(web_app.router, "generate", side_effect=RouterBusy("nobody available")),
+        patch.object(
+            web_app.router, "remaining_capacity",
+            return_value={"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 10_000_000}},
+        ),
+        patch.object(web_app, "_inventory_ceiling", return_value=1_000_000),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items),
+        patch.object(web_app, "project_query", return_value=np.array([1.0, 2.0, 3.0])),
+        patch.object(web_app, "cluster_items", side_effect=_fake_cluster_items),
+        patch("web_app.Path.exists", return_value=True),
+    ):
+        with TestClient(web_app.app) as c:
+            resp = c.post(
+                "/chat", json={"messages": [{"role": "user", "content": "do I have a power bank"}]}
+            )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert "unreachable" in body["answer"]
+    assert body["error"] is not None
+
+
+def test_chat_fill_pipeline_detail_reports_the_dynamic_budget_used() -> None:
+    import web_app
+
+    with (
+        patch.object(web_app, "_knn_all", return_value=FAKE_ITEMS),
+        patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
+        patch("stash.db.embed", return_value=FAKE_VECTOR),
+        patch.object(web_app.router, "generate", return_value=FAKE_LLM_RESPONSE),
+        patch.object(
+            web_app.router, "remaining_capacity",
+            return_value={"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 12345}},
+        ),
+        patch.object(web_app, "_inventory_ceiling", return_value=1_000_000),
+        patch.object(web_app, "project_items", side_effect=_fake_project_items),
+        patch.object(web_app, "project_query", return_value=np.array([1.0, 2.0, 3.0])),
+        patch.object(web_app, "cluster_items", side_effect=_fake_cluster_items),
+        patch("web_app.Path.exists", return_value=True),
+    ):
+        with TestClient(web_app.app) as c:
+            resp = c.post(
+                "/chat", json={"messages": [{"role": "user", "content": "do I have a power bank"}]}
+            )
+
+    fill_stage = next(s for s in resp.json()["pipeline"] if s["stage"] == "fill")
+    # The budget is computed as: tpm_remaining - history_tokens - RESERVED_REPLY_TOKENS
+    system_msg = {"role": "system", "content": web_app.SYSTEM_PROMPT}
+    expected_budget = 12345 - web_app._history_tokens(system_msg, []) - web_app.RESERVED_REPLY_TOKENS
+    assert f"budget {expected_budget}" in fill_stage["detail"]

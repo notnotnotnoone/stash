@@ -35,7 +35,7 @@ from stash.db import connect
 from stash.config import get as cfg
 from stash.clustering import cluster_items
 from stash.projection import project_items, project_query
-from flexrouter import FlexRouter
+from flexrouter import FlexRouter, RouterBusy
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("stash.web_app")
@@ -572,6 +572,10 @@ def chat(body: ChatRequest) -> JSONResponse:
     no session state. Every turn re-embeds and re-fills against the LATEST user message only;
     prior turns ride along as plain {role, content} pairs with no candidate dump re-attached, so
     token growth stays roughly linear in turn count rather than turn count x TOKEN_BUDGET.
+
+    The item-basket size itself is computed fresh each turn (see _dynamic_token_budget) rather
+    than using the fixed TOKEN_BUDGET directly — TOKEN_BUDGET now exists only as
+    FALLBACK_TOKEN_BUDGET's value and as _fill_from_items'/budget_fill's default parameter.
     """
     if not body.messages or body.messages[-1].role != "user":
         return _blank_response("Please enter a question.")
@@ -582,6 +586,10 @@ def chat(body: ChatRequest) -> JSONResponse:
 
     pipeline = []
 
+    system_msg = {"role": "system", "content": SYSTEM_PROMPT}
+    # Prior turns ride along exactly as the client sent them — no candidate dump re-attached.
+    history_msgs = [{"role": m.role, "content": m.content} for m in body.messages[:-1]]
+
     t0 = time.perf_counter()
     query_vec = stash.db.embed(query)
     pipeline.append({
@@ -591,13 +599,17 @@ def chat(body: ChatRequest) -> JSONResponse:
     })
 
     t0 = time.perf_counter()
+    token_budget = _dynamic_token_budget(system_msg, history_msgs)
     all_items = _knn_all(query_vec)
-    filled, stats = _fill_from_items(all_items)
+    filled, stats = _fill_from_items(all_items, token_budget=token_budget)
     filled_ids = {it["id"] for it in filled}
     pipeline.append({
         "stage": "fill",
         "ms": _elapsed_ms(t0),
-        "detail": f"{stats['filled']} of {stats['considered']} items, {stats['tokens'] / 1000:.1f}k tok",
+        "detail": (
+            f"{stats['filled']} of {stats['considered']} items, {stats['tokens'] / 1000:.1f}k "
+            f"tok (budget {token_budget})"
+        ),
     })
 
     if not all_items:
@@ -655,10 +667,7 @@ def chat(body: ChatRequest) -> JSONResponse:
         })
 
     prompt_sent = _build_user_message(query, filled)
-    system_msg = {"role": "system", "content": SYSTEM_PROMPT}
-    # Prior turns ride along exactly as the client sent them — no candidate dump re-attached.
     # Only the final user message (this turn's) gets prompt_sent (query + fill) as its content.
-    history_msgs = [{"role": m.role, "content": m.content} for m in body.messages[:-1]]
     final_user_msg = {"role": "user", "content": prompt_sent}
     llm_messages = [system_msg, *history_msgs, final_user_msg]
 
@@ -669,6 +678,35 @@ def chat(body: ChatRequest) -> JSONResponse:
         response = router.generate(messages=llm_messages, tier="default")
         answer = response["choices"][0]["message"]["content"]
         model_detail = response.get("model", "unknown") if isinstance(response, dict) else "unknown"
+    except RouterBusy:
+        # The dynamically-sized attempt above was refused by every model in the tier's
+        # available pool. Retry exactly once at the fixed, known-safe FALLBACK_TOKEN_BUDGET —
+        # never a gradual shrink, since each attempt already costs a full retry cascade (see
+        # the V3.1 design spec §3 step 8).
+        logger.warning(
+            "dynamic-budget attempt exhausted tier 'default', retrying at FALLBACK_TOKEN_BUDGET"
+        )
+        filled, stats = _fill_from_items(all_items, token_budget=FALLBACK_TOKEN_BUDGET)
+        filled_ids = {it["id"] for it in filled}
+        results = _serialize_results(all_items, filled_ids, xyz_by_id, cluster_by_id)
+        prompt_sent = _build_user_message(query, filled)
+        final_user_msg = {"role": "user", "content": prompt_sent}
+        llm_messages = [system_msg, *history_msgs, final_user_msg]
+        try:
+            response = router.generate(messages=llm_messages, tier="default")
+            answer = response["choices"][0]["message"]["content"]
+            model_detail = (
+                response.get("model", "unknown") if isinstance(response, dict) else "unknown"
+            )
+        except Exception as exc:
+            reached_model = False
+            logger.exception("router.generate failed for query %r (fallback attempt)", query)
+            error_detail = f"{type(exc).__name__}: {exc}"
+            answer = (
+                "I can't answer that right now — the reasoning model is unreachable. "
+                "I won't guess from search distance alone."
+            )
+            model_detail = f"unreachable — {error_detail}"
     except Exception as exc:
         reached_model = False
         logger.exception("router.generate failed for query %r", query)
