@@ -13,7 +13,13 @@ import { ColorByPicker } from "@/components/ColorByPicker";
 import { Inspector } from "@/components/Inspector";
 import { Projector } from "@/components/Projector";
 import { chat, fetchItems } from "@/lib/api";
-import { appendAssistantTurn, appendUserTurn, turnsToMessages, type ChatTurn } from "@/lib/chat";
+import {
+  appendUserTurn,
+  applyStreamEvent,
+  startAssistantTurn,
+  turnsToMessages,
+  type ChatTurn,
+} from "@/lib/chat";
 import type { ColorMode, ProjectorItem } from "@/lib/scene";
 import {
   applyTheme,
@@ -128,19 +134,27 @@ export function App() {
       e.preventDefault();
       const text = draft.trim();
       if (!text) return;
-      const nextTurns = appendUserTurn(turns, text);
-      setTurns(nextTurns);
+      const withUserTurn = appendUserTurn(turns, text);
+      const withAssistantTurn = startAssistantTurn(withUserTurn);
+      setTurns(withAssistantTurn);
       setDraft("");
       setLoading(true);
       setError(null);
-      chat(turnsToMessages(nextTurns))
-        .then((resp) => {
-          setChatResponse(resp);
-          setTurns((current) => appendAssistantTurn(current, resp));
-        })
-        // A failed turn renders --miss and leaves the map exactly as it
-        // was — never blank the view or drop the turn already in the transcript.
+
+      chat(turnsToMessages(withUserTurn), (event) => {
+        setTurns((current) => applyStreamEvent(current, event));
+        if (event.type === "done") {
+          // Build the same ChatResponse shape the rest of the app (Inspector,
+          // the projector) already consumes — `done`'s payload IS that shape.
+          setChatResponse(event);
+        }
+      })
         .catch((err: unknown) => {
+          // A connection-level failure (couldn't even reach /chat) — distinct
+          // from a `failed` SSE event, which applyStreamEvent already turned
+          // into a visible turn. This is the "never even got a stream" case,
+          // still worth the page-level banner since no turn was ever started
+          // for it to attach to.
           setError(err instanceof Error ? err.message : "Chat request failed.");
         })
         .finally(() => setLoading(false));

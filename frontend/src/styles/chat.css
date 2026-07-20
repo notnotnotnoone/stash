@@ -106,6 +106,14 @@
 
 .turn-meta .m-dot { color: var(--line); }
 
+.turn-assistant--failed {
+  border-color: var(--miss);
+}
+
+.turn-assistant--failed .turn-answer {
+  color: var(--miss);
+}
+
 .thinking {
   display: flex;
   align-items: center;

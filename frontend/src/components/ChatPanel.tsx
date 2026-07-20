@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, type FormEvent, type KeyboardEvent } from "react";
 import { ArrowUp } from "lucide-react";
 
-import type { ChatTurn } from "@/lib/chat";
+import type { ChatTurn, RetryStatus } from "@/lib/chat";
 import "@/styles/chat.css";
 
 interface ChatPanelProps {
@@ -23,7 +23,7 @@ function formatMs(ms: number): string {
   return `${Math.round(ms)}ms`;
 }
 
-function ThinkingRow() {
+function ThinkingRow({ retryStatus }: { retryStatus: RetryStatus | null | undefined }) {
   return (
     <div className="thinking" aria-live="polite">
       <svg
@@ -42,14 +42,24 @@ function ThinkingRow() {
           strokeLinecap="round"
         />
       </svg>
-      <span className="shimmer">thinking…</span>
+      <span className="shimmer">
+        {retryStatus
+          ? `trying model ${retryStatus.attempt} of ${retryStatus.maxAttempts}…`
+          : "thinking…"}
+      </span>
     </div>
   );
 }
 
 function AssistantTurn({ turn }: { turn: ChatTurn }) {
+  if (turn.streaming && !turn.content) {
+    // No text yet — either still searching for a working model (show retry
+    // progress) or a model just committed and hasn't sent its first delta.
+    return <ThinkingRow retryStatus={turn.retryStatus} />;
+  }
+
   return (
-    <div className="turn-assistant">
+    <div className={`turn-assistant${turn.failed ? " turn-assistant--failed" : ""}`}>
       {turn.geometryNearest && (
         <div className="turn-geometry">
           <span>nearest — {turn.geometryNearest.name}</span>
@@ -120,7 +130,6 @@ export function ChatPanel({ turns, loading, value, onValueChange, onSubmit }: Ch
             <AssistantTurn turn={turn} key={index} />
           ),
         )}
-        {loading && <ThinkingRow />}
       </div>
 
       <form className="chat-input-bar" ref={formRef} onSubmit={onSubmit}>

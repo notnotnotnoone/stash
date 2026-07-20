@@ -1,10 +1,4 @@
-import type {
-  ChatMessage,
-  ChatResponse,
-  ChatStreamEvent,
-  GeometryNearest,
-  PipelineStep,
-} from "@/types";
+import type { ChatMessage, ChatStreamEvent, GeometryNearest, PipelineStep } from "@/types";
 
 export type ChatRole = "user" | "assistant";
 
@@ -110,19 +104,4 @@ export function applyStreamEvent(turns: ChatTurn[], event: ChatStreamEvent): Cha
     default:
       return turns;
   }
-}
-
-/** @deprecated superseded by startAssistantTurn + applyStreamEvent — kept only
- *  if any other call site still references the old one-shot response shape;
- *  delete this if grep finds none. */
-export function appendAssistantTurn(turns: ChatTurn[], response: ChatResponse): ChatTurn[] {
-  return [
-    ...turns,
-    {
-      role: "assistant",
-      content: response.answer,
-      geometryNearest: response.geometry_nearest,
-      pipeline: response.pipeline,
-    },
-  ];
 }
