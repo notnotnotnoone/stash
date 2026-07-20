@@ -26,7 +26,7 @@ from typing import Literal
 import numpy as np
 import tiktoken
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -35,7 +35,14 @@ from stash.db import connect
 from stash.config import get as cfg
 from stash.clustering import cluster_items
 from stash.projection import project_items, project_query
-from flexrouter import FlexRouter, RouterBusy
+from flexrouter import (
+    AttemptEvent,
+    AttemptFailedEvent,
+    DeltaEvent,
+    DoneEvent,
+    FlexRouter,
+    RouterBusy,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("stash.web_app")
@@ -463,11 +470,19 @@ def _elapsed_ms(t0: float) -> int:
     return int((time.perf_counter() - t0) * 1000)
 
 
-def _blank_response(answer: str, pipeline: list[dict] | None = None) -> JSONResponse:
-    """pipeline defaults to [] for the pre-pipeline empty-query guard, but callers past that
-    point (e.g. an empty inventory) must pass their already-measured stages — see task 3
-    review finding (i): hardcoding [] here silently threw away real embed/fill timings."""
-    return JSONResponse({
+def _sse_frame(event: dict) -> str:
+    return f"data: {json.dumps(event)}\n\n"
+
+
+def _blank_done_event(answer: str, pipeline: list[dict] | None = None) -> dict:
+    """Same payload _blank_response used to return directly as JSON, now tagged as a `done`
+    SSE event so early-exit paths (empty query, empty inventory) use the exact same transport
+    as every other /chat response. pipeline defaults to [] for the pre-pipeline empty-query
+    guard, but callers past that point (e.g. an empty inventory) must pass their
+    already-measured stages — see task 3 review finding (i): hardcoding [] here silently threw
+    away real embed/fill timings."""
+    return {
+        "type": "done",
         "answer": answer,
         "query_xyz": [0.0, 0.0, 0.0],
         "geometry_nearest": None,
@@ -475,7 +490,8 @@ def _blank_response(answer: str, pipeline: list[dict] | None = None) -> JSONResp
         "pipeline": pipeline or [],
         "prompt_sent": "",
         "location_photo": None,
-    })
+        "error": None,
+    }
 
 
 def _serialize_results(
@@ -567,9 +583,12 @@ def get_items() -> JSONResponse:
 
 
 @app.post("/chat")
-def chat(body: ChatRequest) -> JSONResponse:
+async def chat(body: ChatRequest) -> StreamingResponse:
     """Embed the latest message, fill the token budget, reason over the whole conversation,
-    return the projector payload for this turn.
+    but now streamed: retry-attempt progress and the answer text arrive as separate SSE frames
+    instead of one blocking JSON body. See
+    docs/superpowers/specs/2026-07-17-sse-streaming-retry-progress-design.md for the full event
+    contract.
 
     The frontend owns history and resends the full transcript every call — this endpoint holds
     no session state. Every turn re-embeds and re-fills against the LATEST user message only;
@@ -579,170 +598,231 @@ def chat(body: ChatRequest) -> JSONResponse:
     The item-basket size itself is computed fresh each turn (see _dynamic_token_budget) rather
     than using the fixed TOKEN_BUDGET directly — TOKEN_BUDGET now exists only as
     FALLBACK_TOKEN_BUDGET's value and as _fill_from_items'/budget_fill's default parameter.
+
+    Every request ends in exactly one `done` or one `failed` frame — never silence, even on the
+    early-exit paths below.
     """
-    if not body.messages or body.messages[-1].role != "user":
-        return _blank_response("Please enter a question.")
+    async def event_stream():
+        if not body.messages or body.messages[-1].role != "user":
+            yield _sse_frame(_blank_done_event("Please enter a question."))
+            return
 
-    query = body.messages[-1].content.strip()
-    if not query:
-        return _blank_response("Please enter a question.")
+        query = body.messages[-1].content.strip()
+        if not query:
+            yield _sse_frame(_blank_done_event("Please enter a question."))
+            return
 
-    pipeline = []
+        pipeline = []
 
-    system_msg = {"role": "system", "content": SYSTEM_PROMPT}
-    # Prior turns ride along exactly as the client sent them — no candidate dump re-attached.
-    history_msgs = [{"role": m.role, "content": m.content} for m in body.messages[:-1]]
+        system_msg = {"role": "system", "content": SYSTEM_PROMPT}
+        # Prior turns ride along exactly as the client sent them — no candidate dump re-attached.
+        history_msgs = [{"role": m.role, "content": m.content} for m in body.messages[:-1]]
 
-    t0 = time.perf_counter()
-    query_vec = stash.db.embed(query)
-    pipeline.append({
-        "stage": "embed",
-        "ms": _elapsed_ms(t0),
-        "detail": "text-embedding-3-small",
-    })
-
-    t0 = time.perf_counter()
-    token_budget = _dynamic_token_budget(system_msg, history_msgs)
-    all_items = _knn_all(query_vec)
-    filled, stats = _fill_from_items(all_items, token_budget=token_budget)
-    filled_ids = {it["id"] for it in filled}
-    pipeline.append({
-        "stage": "fill",
-        "ms": _elapsed_ms(t0),
-        "detail": (
-            f"{stats['filled']} of {stats['considered']} items, {stats['tokens'] / 1000:.1f}k "
-            f"tok (budget {token_budget})"
-        ),
-    })
-
-    if not all_items:
-        return _blank_response("I don't have anything in your inventory yet.", pipeline)
-
-    geometry_nearest_item = min(all_items, key=lambda it: it["distance"])
-    geometry_nearest = {
-        "name": geometry_nearest_item["name"],
-        "box_id": geometry_nearest_item["box_id"],
-        "distance": geometry_nearest_item["distance"],
-    }
-
-    # Positions for the projector UI, via the shared cache (see get_projection): refits only
-    # when the DB changed since the last call, instead of every /chat re-running PCA/UMAP.
-    t0 = time.perf_counter()
-    proj = get_projection()
-    forced_refit = False
-    try:
-        query_xyz = project_query(np.array(query_vec))
-    except RuntimeError:
-        # Nothing fitted since the last invalidate() (e.g. a concurrent write raced us, or
-        # something outside this module dropped stash.projection's fitted model without our
-        # cache knowing) — force a fresh fit, bypassing our cache, and retry once.
-        forced_refit = True
-        proj = _refit_projection(_db_fingerprint())
-        query_xyz = project_query(np.array(query_vec))
-
-    if forced_refit:
-        proj_detail = f"refit {proj['meta']['method']} (query retry), {proj['meta']['n_items']} items"
-    elif proj["hit"]:
-        proj_detail = f"cached, {proj['meta']['n_items']} items"
-    else:
-        proj_detail = f"refit {proj['meta']['method']}, {proj['meta']['n_items']} items"
-    pipeline.append({"stage": "project", "ms": _elapsed_ms(t0), "detail": proj_detail})
-
-    xyz_by_id = {
-        item_id: [float(x) for x in pos] for item_id, pos in zip(proj["ids"], proj["positions"])
-    }
-    cluster_by_id = dict(zip(proj["ids"], proj["clusters"]))
-
-    results = _serialize_results(all_items, filled_ids, xyz_by_id, cluster_by_id)
-
-    if not filled:
-        # Nothing survived the noise prefilter. NO, free and instant — no LLM call.
-        pipeline.append({"stage": "reason", "ms": 0, "detail": "skipped — empty fill"})
-        return JSONResponse({
-            "answer": "No, I don't see that in your inventory.",
-            "query_xyz": [float(x) for x in query_xyz],
-            "geometry_nearest": geometry_nearest,
-            "results": results,
-            "pipeline": pipeline,
-            "prompt_sent": "",
-            "location_photo": None,
-            "error": None,
+        t0 = time.perf_counter()
+        query_vec = stash.db.embed(query)
+        pipeline.append({
+            "stage": "embed",
+            "ms": _elapsed_ms(t0),
+            "detail": "text-embedding-3-small",
         })
 
-    prompt_sent = _build_user_message(query, filled)
-    # Only the final user message (this turn's) gets prompt_sent (query + fill) as its content.
-    final_user_msg = {"role": "user", "content": prompt_sent}
-    llm_messages = [system_msg, *history_msgs, final_user_msg]
-
-    t0 = time.perf_counter()
-    reached_model = True
-    error_detail = None
-    try:
-        response = router.generate(messages=llm_messages, tier="default")
-        answer = response["choices"][0]["message"]["content"]
-        model_detail = response.get("model", "unknown") if isinstance(response, dict) else "unknown"
-    except RouterBusy:
-        # The dynamically-sized attempt above was refused by every model in the tier's
-        # available pool. Retry exactly once at the fixed, known-safe FALLBACK_TOKEN_BUDGET —
-        # never a gradual shrink, since each attempt already costs a full retry cascade (see
-        # the V3.1 design spec §3 step 8).
-        logger.warning(
-            "dynamic-budget attempt exhausted tier 'default', retrying at FALLBACK_TOKEN_BUDGET"
-        )
-        filled, stats = _fill_from_items(all_items, token_budget=FALLBACK_TOKEN_BUDGET)
+        t0 = time.perf_counter()
+        token_budget = _dynamic_token_budget(system_msg, history_msgs)
+        all_items = _knn_all(query_vec)
+        filled, stats = _fill_from_items(all_items, token_budget=token_budget)
         filled_ids = {it["id"] for it in filled}
+        pipeline.append({
+            "stage": "fill",
+            "ms": _elapsed_ms(t0),
+            "detail": (
+                f"{stats['filled']} of {stats['considered']} items, {stats['tokens'] / 1000:.1f}k "
+                f"tok (budget {token_budget})"
+            ),
+        })
+
+        if not all_items:
+            yield _sse_frame(
+                _blank_done_event("I don't have anything in your inventory yet.", pipeline)
+            )
+            return
+
+        geometry_nearest_item = min(all_items, key=lambda it: it["distance"])
+        geometry_nearest = {
+            "name": geometry_nearest_item["name"],
+            "box_id": geometry_nearest_item["box_id"],
+            "distance": geometry_nearest_item["distance"],
+        }
+
+        # Positions for the projector UI, via the shared cache (see get_projection): refits only
+        # when the DB changed since the last call, instead of every /chat re-running PCA/UMAP.
+        t0 = time.perf_counter()
+        proj = get_projection()
+        forced_refit = False
+        try:
+            query_xyz = project_query(np.array(query_vec))
+        except RuntimeError:
+            # Nothing fitted since the last invalidate() (e.g. a concurrent write raced us, or
+            # something outside this module dropped stash.projection's fitted model without our
+            # cache knowing) — force a fresh fit, bypassing our cache, and retry once.
+            forced_refit = True
+            proj = _refit_projection(_db_fingerprint())
+            query_xyz = project_query(np.array(query_vec))
+
+        if forced_refit:
+            proj_detail = f"refit {proj['meta']['method']} (query retry), {proj['meta']['n_items']} items"
+        elif proj["hit"]:
+            proj_detail = f"cached, {proj['meta']['n_items']} items"
+        else:
+            proj_detail = f"refit {proj['meta']['method']}, {proj['meta']['n_items']} items"
+        pipeline.append({"stage": "project", "ms": _elapsed_ms(t0), "detail": proj_detail})
+
+        xyz_by_id = {
+            item_id: [float(x) for x in pos] for item_id, pos in zip(proj["ids"], proj["positions"])
+        }
+        cluster_by_id = dict(zip(proj["ids"], proj["clusters"]))
+
         results = _serialize_results(all_items, filled_ids, xyz_by_id, cluster_by_id)
+
+        if not filled:
+            # Nothing survived the noise prefilter. NO, free and instant — no LLM call.
+            pipeline.append({"stage": "reason", "ms": 0, "detail": "skipped — empty fill"})
+            yield _sse_frame({
+                "type": "done",
+                "answer": "No, I don't see that in your inventory.",
+                "query_xyz": [float(x) for x in query_xyz],
+                "geometry_nearest": geometry_nearest,
+                "results": results,
+                "pipeline": pipeline,
+                "prompt_sent": "",
+                "location_photo": None,
+                "error": None,
+            })
+            return
+
         prompt_sent = _build_user_message(query, filled)
+        # Only the final user message (this turn's) gets prompt_sent (query + fill) as its content.
         final_user_msg = {"role": "user", "content": prompt_sent}
         llm_messages = [system_msg, *history_msgs, final_user_msg]
-        try:
-            response = router.generate(messages=llm_messages, tier="default")
-            answer = response["choices"][0]["message"]["content"]
-            model_detail = (
-                response.get("model", "unknown") if isinstance(response, dict) else "unknown"
-            )
-        except Exception as exc:
-            reached_model = False
-            logger.exception("router.generate failed for query %r (fallback attempt)", query)
-            error_detail = f"{type(exc).__name__}: {exc}"
-            answer = (
-                "I can't answer that right now — the reasoning model is unreachable. "
-                "I won't guess from search distance alone."
-            )
-            model_detail = f"unreachable — {error_detail}"
-    except Exception as exc:
-        reached_model = False
-        logger.exception("router.generate failed for query %r", query)
-        error_detail = f"{type(exc).__name__}: {exc}"
-        # Every provider failed. Answer neither yes nor no — see the module docstring and
-        # v3-contract.md for why this refuses to guess from geometry alone.
-        answer = (
-            "I can't answer that right now — the reasoning model is unreachable. "
-            "I won't guess from search distance alone."
-        )
-        model_detail = f"unreachable — {error_detail}"
-    pipeline.append({"stage": "reason", "ms": _elapsed_ms(t0), "detail": model_detail})
 
-    # The location photo is the UI's "here it is" — the whole payoff of a positive answer. It
-    # rides along only when something actually judged the candidates; with the model unreachable
-    # we have no find to point at, and a photo of the nearest box would assert one in pictures
-    # that the answer text just refused to assert in words.
-    location_photo = None
-    if reached_model:
+        t0 = time.perf_counter()
+        answer_parts: list[str] = []
+        model_detail = "unknown"
+
+        async def _stream_attempt(messages):
+            """Run one router.agenerate_stream attempt: forward attempt/attempt_failed/delta
+            frames as they arrive and collect the answer text (into answer_parts) and the
+            model detail (into model_detail) for the caller to use once the attempt finishes.
+            Raises RouterBusy — or whatever else the router raises — straight through; the
+            caller decides what an attempt failure means."""
+            nonlocal model_detail
+            async for event in router.agenerate_stream(messages=messages, tier="default"):
+                if isinstance(event, AttemptEvent):
+                    yield _sse_frame({
+                        "type": "attempt",
+                        "attempt": event.attempt,
+                        "max_attempts": event.max_attempts,
+                        "provider": event.provider,
+                        "model": event.model,
+                    })
+                elif isinstance(event, AttemptFailedEvent):
+                    yield _sse_frame({
+                        "type": "attempt_failed",
+                        "attempt": event.attempt,
+                        "max_attempts": event.max_attempts,
+                        "provider": event.provider,
+                        "model": event.model,
+                        "reason": event.reason,
+                    })
+                elif isinstance(event, DeltaEvent):
+                    answer_parts.append(event.text)
+                    yield _sse_frame({"type": "delta", "text": event.text})
+                elif isinstance(event, DoneEvent):
+                    model_detail = (
+                        event.result.get("model", "unknown")
+                        if isinstance(event.result, dict) else "unknown"
+                    )
+
+        try:
+            async for frame in _stream_attempt(llm_messages):
+                yield frame
+        except RouterBusy:
+            # The dynamically-sized attempt above was refused by every model in the tier's
+            # available pool. Retry exactly once at the fixed, known-safe FALLBACK_TOKEN_BUDGET —
+            # never a gradual shrink, since each attempt already costs a full retry cascade (see
+            # the V3.1 design spec §3 step 8).
+            logger.warning(
+                "dynamic-budget attempt exhausted tier 'default', retrying at FALLBACK_TOKEN_BUDGET"
+            )
+            filled, stats = _fill_from_items(all_items, token_budget=FALLBACK_TOKEN_BUDGET)
+            filled_ids = {it["id"] for it in filled}
+            results = _serialize_results(all_items, filled_ids, xyz_by_id, cluster_by_id)
+            prompt_sent = _build_user_message(query, filled)
+            final_user_msg = {"role": "user", "content": prompt_sent}
+            llm_messages = [system_msg, *history_msgs, final_user_msg]
+            answer_parts = []
+            try:
+                async for frame in _stream_attempt(llm_messages):
+                    yield frame
+            except Exception as exc:
+                logger.exception(
+                    "router.agenerate_stream failed for query %r (fallback attempt)", query
+                )
+                pipeline.append({
+                    "stage": "reason",
+                    "ms": _elapsed_ms(t0),
+                    "detail": f"unreachable — {type(exc).__name__}: {exc}",
+                })
+                yield _sse_frame({
+                    "type": "failed",
+                    "error": (
+                        "I can't answer that right now — the reasoning model is unreachable. "
+                        "I won't guess from search distance alone."
+                    ),
+                })
+                return
+        except Exception as exc:
+            # Every provider failed. Answer neither yes nor no — see the module docstring and
+            # v3-contract.md for why this refuses to guess from geometry alone.
+            logger.exception("router.agenerate_stream failed for query %r", query)
+            pipeline.append({
+                "stage": "reason",
+                "ms": _elapsed_ms(t0),
+                "detail": f"unreachable — {type(exc).__name__}: {exc}",
+            })
+            yield _sse_frame({
+                "type": "failed",
+                "error": (
+                    "I can't answer that right now — the reasoning model is unreachable. "
+                    "I won't guess from search distance alone."
+                ),
+            })
+            return
+
+        answer = "".join(answer_parts)
+        pipeline.append({"stage": "reason", "ms": _elapsed_ms(t0), "detail": model_detail})
+
+        # The location photo is the UI's "here it is" — the whole payoff of a positive answer.
+        # We only reach this point once something actually judged the candidates (a total
+        # failure returns above, via the `failed` frame, without ever getting here) — so there
+        # is always a real find to point at.
+        location_photo = None
         photo_path = filled[0].get("location_photo")
         if photo_path and Path(BASE_DIR / photo_path).exists():
             location_photo = photo_path
 
-    return JSONResponse({
-        "answer": answer,
-        "query_xyz": [float(x) for x in query_xyz],
-        "geometry_nearest": geometry_nearest,
-        "results": results,
-        "pipeline": pipeline,
-        "prompt_sent": prompt_sent,
-        "location_photo": location_photo,
-        "error": error_detail,
-    })
+        yield _sse_frame({
+            "type": "done",
+            "answer": answer,
+            "query_xyz": [float(x) for x in query_xyz],
+            "geometry_nearest": geometry_nearest,
+            "results": results,
+            "pipeline": pipeline,
+            "prompt_sent": prompt_sent,
+            "location_photo": location_photo,
+            "error": None,
+        })
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
 # The built frontend, mounted last. Starlette matches routes in registration order, so a

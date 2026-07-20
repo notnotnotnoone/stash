@@ -4,7 +4,10 @@ web_app imports project_items/project_query from stash.projection and cluster_it
 stash.clustering at module scope. Every test that exercises /chat or /items patches those
 names on web_app, plus the DB-touching internals (_knn_all, _all_items, _all_item_vectors,
 _db_fingerprint) so nothing here ever needs a real sqlite file, and stash.db.embed /
-web_app.router.generate so nothing hits a network.
+web_app.router.agenerate_stream so nothing hits a network.
+
+/chat responses are now an SSE stream rather than one JSON body -- see _parse_sse and the
+_stream_of/_stream_raising router.agenerate_stream mock builders below.
 
 Those patches deliberately do NOT pass create=True. It was needed once, when web_app guarded
 the stash.projection import in a try/except ImportError because the module was being written
@@ -15,6 +18,7 @@ Letting patch.object raise on an unknown name is the point.
 """
 
 import importlib
+import json
 import threading
 import time
 from unittest.mock import MagicMock, patch
@@ -22,6 +26,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from flexrouter import AttemptEvent, AttemptFailedEvent, DeltaEvent, DoneEvent, RouterBusy
 
 FAKE_VECTOR = [0.0] * 1536
 
@@ -109,6 +114,52 @@ FAKE_LLM_RESPONSE = {
 }
 
 
+def _parse_sse(response) -> list[dict]:
+    """Parse a text/event-stream response body into the list of JSON event dicts it carries,
+    in order."""
+    events = []
+    for raw_line in response.text.split("\n\n"):
+        line = raw_line.strip()
+        if not line:
+            continue
+        assert line.startswith("data: "), f"unexpected SSE line: {line!r}"
+        events.append(json.loads(line[len("data: "):]))
+    return events
+
+
+def _stream_of(*events):
+    """Build a router.agenerate_stream side_effect that yields the given StreamEvent objects,
+    in order, every time it's called. messages/tier are accepted and ignored -- tests that
+    care what was sent to the router assert against mock.call_args directly."""
+    async def _stream(*args, **kwargs):
+        for event in events:
+            yield event
+
+    return _stream
+
+
+def _stream_raising(exc, *leading_events):
+    """Build a router.agenerate_stream side_effect that yields any leading StreamEvents and
+    then raises `exc` on the next iteration -- the streaming equivalent of
+    `side_effect=SomeException(...)` for the old blocking router.generate mock."""
+    async def _stream(*args, **kwargs):
+        for event in leading_events:
+            yield event
+        raise exc
+
+    return _stream
+
+
+def _text_stream(response: dict):
+    """Build a router.agenerate_stream side_effect that streams `response`'s answer text as a
+    single delta chunk followed by a DoneEvent carrying `response` -- the streaming equivalent
+    of `return_value=response` / `side_effect=response` for the old blocking router.generate
+    mock. A real stream would arrive as many small delta chunks; a single chunk is equivalent
+    for every test here, since they only assert on the fully-concatenated answer."""
+    text = response["choices"][0]["message"]["content"]
+    return _stream_of(DeltaEvent(text=text), DoneEvent(result=response))
+
+
 def _fake_project_items(vectors):
     """Stand-in for stash.projection.project_items: N vectors -> (N, 3) zero positions + meta."""
     n = len(vectors)
@@ -134,7 +185,10 @@ def client():
         patch.object(web_app, "_knn_all", return_value=FAKE_ITEMS),
         patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
         patch("stash.db.embed", return_value=FAKE_VECTOR),
-        patch.object(web_app.router, "generate", return_value=FAKE_LLM_RESPONSE),
+        patch.object(
+            web_app.router, "agenerate_stream",
+            side_effect=_text_stream(FAKE_LLM_RESPONSE),
+        ),
         patch.object(
             web_app.router, "remaining_capacity",
             return_value={"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 1_000_000}},
@@ -150,10 +204,12 @@ def client():
 
 
 def test_search_returns_full_payload(client: TestClient) -> None:
-    """POST /search with a valid query returns 200 with the full contract shape."""
+    """POST /search with a valid query streams SSE frames ending in a `done` frame with the
+    full contract shape."""
     resp = client.post("/chat", json={"messages": [{"role": "user", "content": "do I have a power bank"}]})
     assert resp.status_code == 200
-    data = resp.json()
+    data = _parse_sse(resp)[-1]
+    assert data["type"] == "done"
     assert "power bank" in data["answer"]
     assert data["location_photo"] == "photos/SHED-01_location.jpg"
     assert len(data["results"]) == 2
@@ -166,7 +222,7 @@ def test_search_results_carry_the_item_id(client: TestClient) -> None:
     same-named "shirt" items in the demo seed)."""
     resp = client.post("/chat", json={"messages": [{"role": "user", "content": "do I have a power bank"}]})
     assert resp.status_code == 200
-    data = resp.json()
+    data = _parse_sse(resp)[-1]
     ids = [r["id"] for r in data["results"]]
     assert ids == [1, 2]
 
@@ -181,7 +237,8 @@ def test_search_results_carry_the_cluster_field(client: TestClient) -> None:
     """
     resp = client.post("/chat", json={"messages": [{"role": "user", "content": "do I have a power bank"}]})
     assert resp.status_code == 200
-    results_by_id = {r["id"]: r for r in resp.json()["results"]}
+    data = _parse_sse(resp)[-1]
+    results_by_id = {r["id"]: r for r in data["results"]}
     assert results_by_id[1]["cluster"] == 1
     assert results_by_id[2]["cluster"] == 2
 
@@ -250,24 +307,24 @@ def test_static_mount_does_not_shadow_api_routes(built_frontend) -> None:
     assert "application/json" in items_resp.headers.get("content-type", "")
     assert items_resp.json() == {"items": [], "boxes": [], "tags": [], "projection": None}
 
-    assert "application/json" in search_resp.headers.get("content-type", "")
-    assert search_resp.json()["answer"] == "Please enter a question."
+    assert "text/event-stream" in search_resp.headers.get("content-type", "")
+    assert _parse_sse(search_resp)[-1]["answer"] == "Please enter a question."
 
 
 def test_search_empty_query_returns_validation_message_no_llm_call() -> None:
     """Empty query -> 200, 'Please enter a question.', and the LLM is never called."""
     import web_app
 
-    with patch.object(web_app.router, "generate") as mock_generate:
+    with patch.object(web_app.router, "agenerate_stream") as mock_agenerate_stream:
         with TestClient(web_app.app) as c:
             resp = c.post("/chat", json={"messages": [{"role": "user", "content": "   "}]})
 
     assert resp.status_code == 200
-    data = resp.json()
+    data = _parse_sse(resp)[-1]
     assert data["answer"] == "Please enter a question."
     assert data["results"] == []
     assert data["location_photo"] is None
-    mock_generate.assert_not_called()
+    mock_agenerate_stream.assert_not_called()
 
 
 def test_everything_beyond_prefilter_returns_no_without_llm_call() -> None:
@@ -294,14 +351,14 @@ def test_everything_beyond_prefilter_returns_no_without_llm_call() -> None:
         patch.object(web_app, "_inventory_ceiling", return_value=1_000_000),
         patch.object(web_app, "project_items", side_effect=_fake_project_items),
         patch.object(web_app, "project_query", return_value=np.array([0.0, 0.0, 0.0])),
-        patch.object(web_app.router, "generate") as mock_generate,
+        patch.object(web_app.router, "agenerate_stream") as mock_agenerate_stream,
     ):
         with TestClient(web_app.app) as c:
             resp = c.post("/chat", json={"messages": [{"role": "user", "content": "do I have a screwdriver"}]})
 
     assert resp.status_code == 200
-    data = resp.json()
-    mock_generate.assert_not_called()
+    data = _parse_sse(resp)[-1]
+    mock_agenerate_stream.assert_not_called()
     assert "no" in data["answer"].lower() or "don't" in data["answer"].lower()
     assert all(r["in_fill"] is False for r in data["results"])
     # geometry_nearest is still populated (display-only) even though nothing made the fill.
@@ -455,12 +512,15 @@ def test_geometry_nearest_is_true_min_distance_even_when_model_disagrees() -> No
         patch.object(web_app, "_inventory_ceiling", return_value=1_000_000),
         patch.object(web_app, "project_items", side_effect=_fake_project_items),
         patch.object(web_app, "project_query", return_value=np.array([0.0, 0.0, 0.0])),
-        patch.object(web_app.router, "generate", return_value=llm_response),
+        patch.object(
+            web_app.router, "agenerate_stream",
+            side_effect=_text_stream(llm_response),
+        ),
     ):
         with TestClient(web_app.app) as c:
             resp = c.post("/chat", json={"messages": [{"role": "user", "content": "do I have a screwdriver"}]})
 
-    data = resp.json()
+    data = _parse_sse(resp)[-1]
     assert data["geometry_nearest"]["name"] == "box of screws"
     assert data["geometry_nearest"]["distance"] == 0.30
     assert "no" in data["answer"].lower()
@@ -469,7 +529,7 @@ def test_geometry_nearest_is_true_min_distance_even_when_model_disagrees() -> No
 def test_response_contains_projector_fields(client: TestClient) -> None:
     """Response must contain query_xyz, pipeline, prompt_sent, and results[].in_fill."""
     resp = client.post("/chat", json={"messages": [{"role": "user", "content": "power bank"}]})
-    data = resp.json()
+    data = _parse_sse(resp)[-1]
 
     assert "query_xyz" in data and len(data["query_xyz"]) == 3
     assert "pipeline" in data and len(data["pipeline"]) >= 1
@@ -502,7 +562,7 @@ def test_prompt_sent_includes_below_gate_attribute() -> None:
 
     resp = client_post_via_fixture(low_conf_items)
 
-    data = resp.json()
+    data = _parse_sse(resp)[-1]
     assert "burn mark on sleeve" in data["prompt_sent"]
     assert ".60" in data["prompt_sent"]
 
@@ -517,7 +577,10 @@ def client_post_via_fixture(items):
             web_app, "_all_item_vectors", return_value=(list(range(1, len(items) + 1)), np.zeros((len(items), 1536)))
         ),
         patch("stash.db.embed", return_value=FAKE_VECTOR),
-        patch.object(web_app.router, "generate", return_value=FAKE_LLM_RESPONSE),
+        patch.object(
+            web_app.router, "agenerate_stream",
+            side_effect=_text_stream(FAKE_LLM_RESPONSE),
+        ),
         patch.object(
             web_app.router, "remaining_capacity",
             return_value={"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 1_000_000}},
@@ -549,7 +612,10 @@ def test_search_missing_photo_returns_null_location_photo() -> None:
         patch.object(web_app, "_knn_all", return_value=missing_photo_items),
         patch.object(web_app, "_all_item_vectors", return_value=([99], np.zeros((1, 1536)))),
         patch("stash.db.embed", return_value=FAKE_VECTOR),
-        patch.object(web_app.router, "generate", return_value=FAKE_LLM_RESPONSE),
+        patch.object(
+            web_app.router, "agenerate_stream",
+            side_effect=_text_stream(FAKE_LLM_RESPONSE),
+        ),
         patch.object(
             web_app.router, "remaining_capacity",
             return_value={"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 1_000_000}},
@@ -562,7 +628,7 @@ def test_search_missing_photo_returns_null_location_photo() -> None:
             resp = c.post("/chat", json={"messages": [{"role": "user", "content": "widget"}]})
 
     assert resp.status_code == 200
-    data = resp.json()
+    data = _parse_sse(resp)[-1]
     assert data["location_photo"] is None
 
 
@@ -587,7 +653,7 @@ def test_search_empty_inventory_preserves_measured_pipeline() -> None:
             resp = c.post("/chat", json={"messages": [{"role": "user", "content": "do I have a screwdriver"}]})
 
     assert resp.status_code == 200
-    data = resp.json()
+    data = _parse_sse(resp)[-1]
     assert data["answer"] == "I don't have anything in your inventory yet."
     assert data["results"] == []
     stages = {s["stage"] for s in data["pipeline"]}
@@ -609,8 +675,8 @@ def test_search_pipeline_project_stage_distinguishes_cache_hit_from_refit(
     def project_stage(data):
         return next(s for s in data["pipeline"] if s["stage"] == "project")
 
-    stage1 = project_stage(resp1.json())
-    stage2 = project_stage(resp2.json())
+    stage1 = project_stage(_parse_sse(resp1)[-1])
+    stage2 = project_stage(_parse_sse(resp2)[-1])
     assert stage1["detail"] == "refit pca, 2 items"
     assert stage2["detail"] == "cached, 2 items"
 
@@ -658,7 +724,7 @@ def test_search_project_stage_is_honest_when_project_query_retry_forces_a_refit(
     assert resp.status_code == 200
     assert raised, "project_query never raised — the retry branch was not exercised"
 
-    stage = next(s for s in resp.json()["pipeline"] if s["stage"] == "project")
+    stage = next(s for s in _parse_sse(resp)[-1]["pipeline"] if s["stage"] == "project")
     assert "cached" not in stage["detail"], (
         f"project stage claimed a cache hit ({stage['detail']!r}) while the retry branch "
         "actually paid for a refit"
@@ -682,40 +748,33 @@ def test_search_provider_failure_never_asserts_a_find_from_distance(client: Test
 
     Nor may it assert NO. With the model unreachable nothing judged the candidates either way,
     so claiming an absence would be asserting a verdict we never reached. The only honest
-    answer is that we can't answer. geometry_nearest and results[] still ride along, so the UI
-    can show what the geometry thought while being clear that nothing decided.
+    outcome is a `failed` SSE frame — never a `done` frame with an apologetic answer string
+    dressed up as a normal response (see the streaming design's `failed` vs `done`
+    distinction).
     """
     import web_app
 
     with patch.object(
-        web_app.router, "generate", side_effect=RuntimeError("all providers down")
+        web_app.router, "agenerate_stream",
+        side_effect=_stream_raising(RuntimeError("all providers down")),
     ):
         resp = client.post("/chat", json={"messages": [{"role": "user", "content": "do I have a screwdriver"}]})
 
     # Supersedes the old test_flexrouter_exception_falls_back_to_plain_string, which asserted
     # "power bank" in data["answer"] — i.e. it required the fallback to name the nearest item,
-    # pinning the bug in place. Its legitimate half (don't crash; candidates still ride along)
-    # is kept below.
+    # pinning the bug in place.
     assert resp.status_code == 200
-    data = resp.json()
-    assert isinstance(data["answer"], str) and data["answer"]
-    assert len(data["results"]) > 0
+    events = _parse_sse(resp)
 
-    assert not data["answer"].startswith("Found:")
-    assert "unreachable" in data["answer"].lower()
-    for item in data["results"]:
-        assert item["name"] not in data["answer"]
+    assert not any(e["type"] == "done" for e in events)
+    assert [e["type"] for e in events][-1] == "failed"
 
-    # The pipeline strip must reveal the outage rather than reporting a bare "unknown".
-    reason = next(s for s in data["pipeline"] if s["stage"] == "reason")
-    assert "unreachable" in reason["detail"].lower()
-
-    # The geometry's opinion still survives for the divergence panel.
-    assert data["geometry_nearest"] is not None
-
-    # ...but no location photo. That's the UI's "here it is", and asserting a find in
-    # pictures would undo the refusal to assert one in words.
-    assert data["location_photo"] is None
+    failure = events[-1]
+    assert isinstance(failure["error"], str) and failure["error"]
+    assert not failure["error"].startswith("Found:")
+    assert "unreachable" in failure["error"].lower()
+    for item in FAKE_ITEMS:
+        assert item["name"] not in failure["error"]
 
 
 # --- v2 task 3b: GET /items -------------------------------------------------------------------
@@ -1065,7 +1124,10 @@ def test_chat_prior_turns_ride_along_without_a_fresh_candidate_dump(client: Test
     linear in turn count rather than turn count x TOKEN_BUDGET."""
     import web_app
 
-    with patch.object(web_app.router, "generate", return_value=FAKE_LLM_RESPONSE) as mock_generate:
+    with patch.object(
+        web_app.router, "agenerate_stream",
+        side_effect=_text_stream(FAKE_LLM_RESPONSE),
+    ) as mock_agenerate_stream:
         resp = client.post(
             "/chat",
             json={
@@ -1078,7 +1140,7 @@ def test_chat_prior_turns_ride_along_without_a_fresh_candidate_dump(client: Test
         )
 
     assert resp.status_code == 200
-    sent_messages = mock_generate.call_args.kwargs["messages"]
+    sent_messages = mock_agenerate_stream.call_args.kwargs["messages"]
     # system, then the two prior turns verbatim, then the final user turn with its dump.
     assert sent_messages[1] == {"role": "user", "content": "do I have a power bank"}
     assert sent_messages[2] == {"role": "assistant", "content": "Yes, in SHED-01."}
@@ -1093,15 +1155,15 @@ def test_chat_empty_messages_returns_validation_message_no_llm_call() -> None:
     """An empty messages list -> 200, 'Please enter a question.', and the LLM is never called."""
     import web_app
 
-    with patch.object(web_app.router, "generate") as mock_generate:
+    with patch.object(web_app.router, "agenerate_stream") as mock_agenerate_stream:
         with TestClient(web_app.app) as c:
             resp = c.post("/chat", json={"messages": []})
 
     assert resp.status_code == 200
-    data = resp.json()
+    data = _parse_sse(resp)[-1]
     assert data["answer"] == "Please enter a question."
     assert data["results"] == []
-    mock_generate.assert_not_called()
+    mock_agenerate_stream.assert_not_called()
 
 
 def test_history_tokens_counts_system_and_prior_turns() -> None:
@@ -1226,21 +1288,29 @@ def test_dynamic_token_budget_falls_back_when_nobody_is_available(
 
 def test_chat_retries_with_fallback_budget_when_dynamic_attempt_is_refused() -> None:
     import web_app
-    from flexrouter import RouterBusy
 
     call_count = {"n": 0}
 
-    def _generate(messages, tier):
+    def _agenerate_stream(*args, **kwargs):
         call_count["n"] += 1
         if call_count["n"] == 1:
-            raise RouterBusy("tier 'default' unavailable")
-        return FAKE_LLM_RESPONSE
+            async def _busy():
+                raise RouterBusy("tier 'default' unavailable")
+                yield  # pragma: no cover - unreachable, makes this an async generator
+
+            return _busy()
+
+        async def _ok():
+            yield DeltaEvent(text=FAKE_LLM_RESPONSE["choices"][0]["message"]["content"])
+            yield DoneEvent(result=FAKE_LLM_RESPONSE)
+
+        return _ok()
 
     with (
         patch.object(web_app, "_knn_all", return_value=FAKE_ITEMS),
         patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
         patch("stash.db.embed", return_value=FAKE_VECTOR),
-        patch.object(web_app.router, "generate", side_effect=_generate),
+        patch.object(web_app.router, "agenerate_stream", side_effect=_agenerate_stream),
         patch.object(
             web_app.router, "remaining_capacity",
             return_value={"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 10_000_000}},
@@ -1257,7 +1327,9 @@ def test_chat_retries_with_fallback_budget_when_dynamic_attempt_is_refused() -> 
             )
 
     assert resp.status_code == 200
-    body = resp.json()
+    events = _parse_sse(resp)
+    body = events[-1]
+    assert body["type"] == "done"
     assert body["answer"] == "Yes — you have a power bank in SHED-01, shed top shelf."
     assert body["error"] is None
     assert call_count["n"] == 2
@@ -1265,13 +1337,15 @@ def test_chat_retries_with_fallback_budget_when_dynamic_attempt_is_refused() -> 
 
 def test_chat_fallback_attempt_also_failing_surfaces_the_unreachable_refusal() -> None:
     import web_app
-    from flexrouter import RouterBusy
 
     with (
         patch.object(web_app, "_knn_all", return_value=FAKE_ITEMS),
         patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
         patch("stash.db.embed", return_value=FAKE_VECTOR),
-        patch.object(web_app.router, "generate", side_effect=RouterBusy("nobody available")),
+        patch.object(
+            web_app.router, "agenerate_stream",
+            side_effect=_stream_raising(RouterBusy("nobody available")),
+        ),
         patch.object(
             web_app.router, "remaining_capacity",
             return_value={"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 10_000_000}},
@@ -1288,9 +1362,11 @@ def test_chat_fallback_attempt_also_failing_surfaces_the_unreachable_refusal() -
             )
 
     assert resp.status_code == 200
-    body = resp.json()
-    assert "unreachable" in body["answer"]
-    assert body["error"] is not None
+    events = _parse_sse(resp)
+    assert not any(e["type"] == "done" for e in events)
+    body = events[-1]
+    assert body["type"] == "failed"
+    assert "unreachable" in body["error"]
 
 
 def test_chat_fill_pipeline_detail_reports_the_dynamic_budget_used() -> None:
@@ -1300,7 +1376,10 @@ def test_chat_fill_pipeline_detail_reports_the_dynamic_budget_used() -> None:
         patch.object(web_app, "_knn_all", return_value=FAKE_ITEMS),
         patch.object(web_app, "_all_item_vectors", return_value=([1, 2], np.zeros((2, 1536)))),
         patch("stash.db.embed", return_value=FAKE_VECTOR),
-        patch.object(web_app.router, "generate", return_value=FAKE_LLM_RESPONSE),
+        patch.object(
+            web_app.router, "agenerate_stream",
+            side_effect=_text_stream(FAKE_LLM_RESPONSE),
+        ),
         patch.object(
             web_app.router, "remaining_capacity",
             return_value={"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 12345}},
@@ -1316,11 +1395,75 @@ def test_chat_fill_pipeline_detail_reports_the_dynamic_budget_used() -> None:
                 "/chat", json={"messages": [{"role": "user", "content": "do I have a power bank"}]}
             )
 
-    fill_stage = next(s for s in resp.json()["pipeline"] if s["stage"] == "fill")
+    fill_stage = next(s for s in _parse_sse(resp)[-1]["pipeline"] if s["stage"] == "fill")
     # The budget is computed as: tpm_remaining - history_tokens - RESERVED_REPLY_TOKENS
     system_msg = {"role": "system", "content": web_app.SYSTEM_PROMPT}
     expected_budget = 12345 - web_app._history_tokens(system_msg, []) - web_app.RESERVED_REPLY_TOKENS
     assert f"budget {expected_budget}" in fill_stage["detail"]
+
+
+def test_chat_streams_attempt_progress_then_deltas_then_done(client: TestClient) -> None:
+    """A router.agenerate_stream that reports a failed attempt before succeeding on a second
+    provider must show up in the SSE stream as attempt, attempt_failed, attempt, delta,
+    delta, done -- in that exact order -- with the done frame's answer equal to the
+    concatenation of the delta text."""
+    import web_app
+
+    events_to_yield = [
+        AttemptEvent(attempt=1, max_attempts=2, provider="cerebras", model="zai-glm-4.7"),
+        AttemptFailedEvent(
+            attempt=1, max_attempts=2, provider="cerebras", model="zai-glm-4.7",
+            reason="rate_limited",
+        ),
+        AttemptEvent(attempt=2, max_attempts=2, provider="googleai", model="gemini-2.5-flash"),
+        DeltaEvent(text="Yes — "),
+        DeltaEvent(text="you have a power bank."),
+        DoneEvent(result=FAKE_LLM_RESPONSE),
+    ]
+
+    with patch.object(
+        web_app.router, "agenerate_stream", side_effect=_stream_of(*events_to_yield)
+    ):
+        resp = client.post(
+            "/chat", json={"messages": [{"role": "user", "content": "do I have a power bank"}]}
+        )
+
+    assert resp.status_code == 200
+    events = _parse_sse(resp)
+    types = [e["type"] for e in events]
+    assert types == ["attempt", "attempt_failed", "attempt", "delta", "delta", "done"]
+    assert events[0] == {
+        "type": "attempt", "attempt": 1, "max_attempts": 2, "provider": "cerebras",
+        "model": "zai-glm-4.7",
+    }
+    assert events[1] == {
+        "type": "attempt_failed", "attempt": 1, "max_attempts": 2, "provider": "cerebras",
+        "model": "zai-glm-4.7", "reason": "rate_limited",
+    }
+    assert events[3] == {"type": "delta", "text": "Yes — "}
+    assert events[4] == {"type": "delta", "text": "you have a power bank."}
+    assert events[-1]["answer"] == "Yes — you have a power bank."
+
+
+def test_chat_router_busy_yields_only_a_failed_terminal_event(client: TestClient) -> None:
+    """When agenerate_stream is exhausted (RouterBusy) on both the dynamic-budget attempt and
+    the FALLBACK_TOKEN_BUDGET retry, the stream's only terminal event is `failed` -- never a
+    `done` event dressed up with an apologetic answer."""
+    import web_app
+
+    with patch.object(
+        web_app.router, "agenerate_stream",
+        side_effect=_stream_raising(RouterBusy("tier 'default' exhausted")),
+    ):
+        resp = client.post(
+            "/chat", json={"messages": [{"role": "user", "content": "do I have a power bank"}]}
+        )
+
+    assert resp.status_code == 200
+    events = _parse_sse(resp)
+    assert not any(e["type"] == "done" for e in events)
+    assert events[-1]["type"] == "failed"
+    assert isinstance(events[-1]["error"], str) and events[-1]["error"]
 
 
 def test_system_prompt_instructs_length_matched_answers() -> None:
