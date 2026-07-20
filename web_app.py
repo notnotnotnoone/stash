@@ -121,7 +121,10 @@ SYSTEM_PROMPT = (
     "described is probably not theirs. When this kind of reasoning drives your answer, say so "
     "briefly.\n"
     "\n"
-    "Be concise. When you name a match, give the box ID and location.\n"
+    "Keep your answer's length matched to the question: a yes/no or single-item question gets "
+    "a sentence or two, not a paragraph. Only write more when you're genuinely listing multiple "
+    "items or comparing several — and even then, stay to the point. When you name a match, give "
+    "the box ID and location.\n"
 )
 
 

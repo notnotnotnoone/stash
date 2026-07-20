@@ -1321,3 +1321,9 @@ def test_chat_fill_pipeline_detail_reports_the_dynamic_budget_used() -> None:
     system_msg = {"role": "system", "content": web_app.SYSTEM_PROMPT}
     expected_budget = 12345 - web_app._history_tokens(system_msg, []) - web_app.RESERVED_REPLY_TOKENS
     assert f"budget {expected_budget}" in fill_stage["detail"]
+
+
+def test_system_prompt_instructs_length_matched_answers() -> None:
+    import web_app
+
+    assert "matched to the question" in web_app.SYSTEM_PROMPT
