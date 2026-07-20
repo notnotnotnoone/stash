@@ -1072,3 +1072,123 @@ def test_chat_empty_messages_returns_validation_message_no_llm_call() -> None:
     assert data["answer"] == "Please enter a question."
     assert data["results"] == []
     mock_generate.assert_not_called()
+
+
+def test_history_tokens_counts_system_and_prior_turns() -> None:
+    import web_app
+
+    system_msg = {"role": "system", "content": "hello"}
+    history_msgs = [{"role": "user", "content": "world"}]
+
+    enc = web_app.tiktoken.get_encoding(web_app.TOKEN_ENCODING)
+    expected = len(enc.encode("hello")) + len(enc.encode("world"))
+
+    assert web_app._history_tokens(system_msg, history_msgs) == expected
+
+
+def test_inventory_ceiling_sums_token_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    import web_app
+
+    fake_conn = MagicMock()
+    fake_conn.execute.return_value.fetchone.return_value = (12345,)
+    monkeypatch.setattr(web_app, "connect", lambda: fake_conn)
+
+    assert web_app._inventory_ceiling() == 12345
+    fake_conn.close.assert_called_once()
+
+
+def test_dynamic_token_budget_uses_remaining_capacity_minus_reserves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import web_app
+
+    monkeypatch.setattr(
+        web_app.router, "remaining_capacity",
+        lambda tier: {"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 50000}},
+    )
+    monkeypatch.setattr(web_app, "_inventory_ceiling", lambda: 1_000_000)
+
+    system_msg = {"role": "system", "content": "x"}
+    history_cost = web_app._history_tokens(system_msg, [])
+    budget = web_app._dynamic_token_budget(system_msg, [])
+
+    assert budget == 50000 - history_cost - web_app.RESERVED_REPLY_TOKENS
+
+
+def test_dynamic_token_budget_reserves_exact_conversation_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import web_app
+
+    monkeypatch.setattr(
+        web_app.router, "remaining_capacity",
+        lambda tier: {"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 50000}},
+    )
+    monkeypatch.setattr(web_app, "_inventory_ceiling", lambda: 1_000_000)
+
+    system_msg = {"role": "system", "content": "x"}
+    history_msgs = [{"role": "user", "content": "y" * 100}]
+    history_cost = web_app._history_tokens(system_msg, history_msgs)
+
+    budget = web_app._dynamic_token_budget(system_msg, history_msgs)
+
+    assert budget == 50000 - history_cost - web_app.RESERVED_REPLY_TOKENS
+
+
+def test_dynamic_token_budget_caps_at_the_inventory_ceiling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import web_app
+
+    monkeypatch.setattr(
+        web_app.router, "remaining_capacity",
+        lambda tier: {"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 10_000_000}},
+    )
+    monkeypatch.setattr(web_app, "_inventory_ceiling", lambda: 5000)
+
+    budget = web_app._dynamic_token_budget({"role": "system", "content": "x"}, [])
+
+    assert budget == 5000
+
+
+def test_dynamic_token_budget_floors_at_zero_when_reserves_exceed_room(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import web_app
+
+    monkeypatch.setattr(
+        web_app.router, "remaining_capacity",
+        lambda tier: {"googleai/gemini": {"rpm_remaining": 15, "tpm_remaining": 100}},
+    )
+    monkeypatch.setattr(web_app, "_inventory_ceiling", lambda: 1_000_000)
+
+    budget = web_app._dynamic_token_budget({"role": "system", "content": "x"}, [])
+
+    assert budget == 0
+
+
+def test_dynamic_token_budget_falls_back_when_remaining_capacity_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import web_app
+
+    def _raise(tier):
+        raise RuntimeError("provider state unreachable")
+
+    monkeypatch.setattr(web_app.router, "remaining_capacity", _raise)
+
+    budget = web_app._dynamic_token_budget({"role": "system", "content": "x"}, [])
+
+    assert budget == web_app.FALLBACK_TOKEN_BUDGET
+
+
+def test_dynamic_token_budget_falls_back_when_nobody_is_available(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import web_app
+
+    monkeypatch.setattr(web_app.router, "remaining_capacity", lambda tier: {})
+
+    budget = web_app._dynamic_token_budget({"role": "system", "content": "x"}, [])
+
+    assert budget == web_app.FALLBACK_TOKEN_BUDGET

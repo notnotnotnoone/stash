@@ -45,6 +45,10 @@ app = FastAPI(title="Stash")
 BASE_DIR = Path(__file__).parent
 
 TOKEN_BUDGET = 4000
+FALLBACK_TOKEN_BUDGET = TOKEN_BUDGET  # the old fixed size — used as the safe second attempt
+                                       # when the dynamically-sized first attempt is refused
+RESERVED_REPLY_TOKENS = 1000  # flat backstop reserve for the model's own reply; SYSTEM_PROMPT
+                               # (see below) instructs concise answers so this rarely gets used
 
 # Loose noise prefilter only — NOT a yes/no gate. Measured: "do I own a kayak?" nearest hit
 # was 1.27; real matches sit at 0.62-1.04. This exists only to keep absurd hits out of the
@@ -409,6 +413,47 @@ def budget_fill(query_vec: list[float], token_budget: int | None = None) -> tupl
     if token_budget is None:
         token_budget = TOKEN_BUDGET
     return _fill_from_items(_knn_all(query_vec), token_budget=token_budget)
+
+
+def _history_tokens(system_msg: dict, history_msgs: list[dict]) -> int:
+    """Exact token cost of the system prompt plus every prior turn already in the
+    conversation — measured directly (the real text is already in hand), not estimated.
+    Reserved off the top of a turn's available room before any items get considered, so a
+    long-running conversation never loses earlier turns to make room for the item basket."""
+    enc = tiktoken.get_encoding(TOKEN_ENCODING)
+    return sum(len(enc.encode(m["content"])) for m in [system_msg, *history_msgs])
+
+
+def _inventory_ceiling() -> int:
+    """Enough tokens to hold the entire current inventory — the upper bound on how big a
+    turn's item basket should ever grow, even on a minute with unlimited spare capacity.
+    Cheap: token_count (stash.db.save_box) is measured once per item at save time, so this
+    is just an aggregate SUM, not a re-tokenize of every item on every turn."""
+    conn = connect()
+    try:
+        row = conn.execute("SELECT COALESCE(SUM(token_count), 0) FROM items").fetchone()
+        return row[0]
+    finally:
+        conn.close()
+
+
+def _dynamic_token_budget(system_msg: dict, history_msgs: list[dict]) -> int:
+    """This turn's item-basket budget: whichever is smaller of (a) the room actually free on
+    the provider(s) that could realistically serve this request right now, after reserving
+    space for the conversation-so-far and the model's own reply, or (b) enough to hold the
+    entire current inventory. Falls back to FALLBACK_TOKEN_BUDGET if the capacity read itself
+    fails for any reason — sizing must never be the reason a question fails to get answered.
+    """
+    try:
+        capacity = router.remaining_capacity(tier="default")
+        tpm_remaining = min(v["tpm_remaining"] for v in capacity.values())
+    except Exception as exc:
+        logger.warning("remaining_capacity unavailable (%s), using a fixed token budget", exc)
+        return FALLBACK_TOKEN_BUDGET
+
+    available = tpm_remaining - _history_tokens(system_msg, history_msgs) - RESERVED_REPLY_TOKENS
+    available = max(0, available)
+    return min(available, _inventory_ceiling())
 
 
 def _elapsed_ms(t0: float) -> int:
