@@ -114,6 +114,15 @@ FAKE_LLM_RESPONSE = {
 }
 
 
+def test_serialize_item_includes_id():
+    import web_app
+
+    item = make_item(42, "power bank", distance=0.3)
+    line = web_app.serialize_item(item)
+
+    assert line.startswith("id=42 | power bank |")
+
+
 def _parse_sse(response) -> list[dict]:
     """Parse a text/event-stream response body into the list of JSON event dicts it carries,
     in order."""

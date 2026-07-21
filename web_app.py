@@ -154,7 +154,7 @@ def serialize_item(item: dict) -> str:
     )
     distance = item.get("distance", 0.0)
     return (
-        f"{item['name']} | {item['box_id']} | {item['location']} | "
+        f"id={item['id']} | {item['name']} | {item['box_id']} | {item['location']} | "
         f"tags: {tags_str} | {attrs_str} | d={distance:.2f}"
     )
 
