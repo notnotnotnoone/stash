@@ -191,6 +191,13 @@ export function itemHasTag(item: ProjectorItem, tag: string): boolean {
   return item.tags.some((t) => t.tag === tag)
 }
 
+/** Whether this item is one the current answer actually names — driving a
+ *  distinct highlight in setItems, separate from the whole-fill dimming
+ *  itemOpacity handles. Not itself an opacity/dimming decision. */
+export function isMatched(item: ProjectorItem, matchedIds: readonly number[]): boolean {
+  return matchedIds.includes(item.id)
+}
+
 /** An item is full strength only if it passes every live filter, and drops to
  *  a single DIM_OPACITY floor otherwise — two filters must not compound into
  *  something invisible. */
@@ -360,6 +367,7 @@ export interface SceneHandle {
     colorMode: ColorMode,
     activeTag: string | null,
     searchActive: boolean,
+    matchedIds: readonly number[],
   ): void
   setQuery(queryXyz: readonly [number, number, number] | null, neighbourIds: readonly number[]): void
   /** Re-reads every colour token from tokens.css and reapplies it to the
@@ -390,6 +398,13 @@ const NEIGHBOUR_LINE_OPACITY = 0.35
  *  `minimumSpanningTreeLinks` for why an MST instead of a sparser or denser
  *  graph. */
 const STRUCTURE_LINE_OPACITY = 0.18
+/** The colour token matched items are blended toward, replacing their
+ *  box/cluster colour entirely — reuses --query (the existing "this is
+ *  about the current search" accent) rather than inventing a new token. */
+const MATCHED_TOKEN = "--query"
+/** Matched items render larger than the uniform POINT_RADIUS sphere so they
+ *  read as "the answer" at a glance against the rest of the fill. */
+const MATCHED_SCALE = 1.8
 const CAMERA_EASE = 0.06
 /** Was the Points raycaster's screen-space pick tolerance; now the radius of
  *  an invisible, larger-than-visible pick sphere per instance (see the
@@ -639,6 +654,7 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   let lastColorMode: ColorMode = "box"
   let lastActiveTag: string | null = null
   let lastSearchActive = false
+  let lastMatchedIds: readonly number[] = []
 
   const raycaster = new THREE.Raycaster()
   const pointer = new THREE.Vector2()
@@ -713,11 +729,13 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
     colorMode: ColorMode,
     activeTag: string | null,
     searchActive: boolean,
+    matchedIds: readonly number[],
   ) {
     current = items
     lastColorMode = colorMode
     lastActiveTag = activeTag
     lastSearchActive = searchActive
+    lastMatchedIds = matchedIds
     // Re-read every time: the theme can flip between calls, and tokens.css
     // defines a light world as well as a dark one.
     const themeStyles = getComputedStyle(canvas)
@@ -754,14 +772,20 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
     const boxes = boxIdsOf(items)
     const cache = new Map<string, THREE.Color>()
     const matrix = new THREE.Matrix4()
+    const positionVec = new THREE.Vector3()
+    const scaleVec = new THREE.Vector3()
+    const identityQuaternion = new THREE.Quaternion()
     const opacities: number[] = new Array(items.length)
 
     items.forEach((item, i) => {
-      matrix.setPosition(placed[i][0], placed[i][1], placed[i][2])
+      const matched = isMatched(item, matchedIds)
+      positionVec.set(placed[i][0], placed[i][1], placed[i][2])
+      scaleVec.setScalar(matched ? MATCHED_SCALE : 1)
+      matrix.compose(positionVec, identityQuaternion, scaleVec)
       pointsMesh?.setMatrixAt(i, matrix)
       pickMesh?.setMatrixAt(i, matrix)
 
-      const token = colorTokenFor(item, colorMode, boxes)
+      const token = matched ? MATCHED_TOKEN : colorTokenFor(item, colorMode, boxes)
       let base = cache.get(token)
       if (!base) {
         base = new THREE.Color(resolveToken(themeStyles, token))
@@ -826,7 +850,7 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
    *  background, grid, palette, and query marker/lines pick up whatever
    *  `data-theme` now resolves to. */
   function refreshTheme() {
-    setItems(current, lastColorMode, lastActiveTag, lastSearchActive)
+    setItems(current, lastColorMode, lastActiveTag, lastSearchActive, lastMatchedIds)
   }
 
   // --- picking --------------------------------------------------------------

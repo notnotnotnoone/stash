@@ -15,6 +15,7 @@ import {
   computeNormalization,
   fitCameraDistance,
   hoverLabel,
+  isMatched,
   itemHasTag,
   itemOpacity,
   minimumSpanningTreeLinks,
@@ -193,6 +194,20 @@ describe("itemHasTag", () => {
     const low = item({ tags: [{ tag: "damaged", confidence: 0.2 }] })
     expect(itemHasTag(low, "damaged")).toBe(true)
     expect(itemHasTag(low, "camping")).toBe(false)
+  })
+})
+
+describe("isMatched", () => {
+  it("is true when the item's id is in matchedIds", () => {
+    expect(isMatched(item({ id: 5 }), [5, 9])).toBe(true)
+  })
+
+  it("is false when the item's id is not in matchedIds", () => {
+    expect(isMatched(item({ id: 5 }), [9])).toBe(false)
+  })
+
+  it("is false when matchedIds is empty", () => {
+    expect(isMatched(item({ id: 5 }), [])).toBe(false)
   })
 })
 
