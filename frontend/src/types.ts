@@ -77,6 +77,12 @@ export interface ChatResponse {
   /** Full exception detail when every provider in the tier failed, e.g.
    *  "RouterBusy: All retries exhausted for tier 'default'". Null on success. */
   error: string | null;
+  /** Ids of every item `answer` actually names or asserts something about, parsed by a
+   *  separate classification call made after the answer finishes (see web_app.py's
+   *  _parse_matched_item_ids). Empty when nothing was asserted, or when that
+   *  classification call failed or didn't parse — a classification failure still
+   *  leaves `answer` fully intact, just with no items to highlight for that turn. */
+  matched_item_ids: number[];
 }
 
 export type ProjectionMethod = "pca" | "umap";

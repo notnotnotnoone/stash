@@ -72,7 +72,7 @@ describe("startAssistantTurn + applyStreamEvent", () => {
     turns = applyStreamEvent(turns, { type: "delta", text: "Yes." });
     turns = applyStreamEvent(turns, {
       type: "done", answer: "Yes.", query_xyz: [0, 0, 0], geometry_nearest: null,
-      results: [], pipeline: [], prompt_sent: "", location_photo: null, error: null,
+      results: [], pipeline: [], prompt_sent: "", location_photo: null, error: null, matched_item_ids: [],
     });
     expect(turns[0]).toMatchObject({ content: "Yes.", streaming: false, retryStatus: null });
   });
@@ -82,7 +82,7 @@ describe("startAssistantTurn + applyStreamEvent", () => {
     turns = applyStreamEvent(turns, {
       type: "done", answer: "Please enter a question.", query_xyz: [0, 0, 0],
       geometry_nearest: null, results: [], pipeline: [], prompt_sent: "",
-      location_photo: null, error: null,
+      location_photo: null, error: null, matched_item_ids: [],
     });
     expect(turns[0].content).toBe("Please enter a question.");
   });
