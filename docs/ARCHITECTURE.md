@@ -485,7 +485,9 @@ still say no.
 
 Note `serialize_item` sends **every** attribute including sub-gate ones, with confidences. Its
 docstring: *"the gate shapes the vector, not what the model is allowed to read."* The 0.60 "Shell"
-logo is invisible to the geometry and fully visible to the model.
+logo is invisible to the geometry and fully visible to the model. Each candidate line is prefixed
+with `id={item['id']} | ` so the classification call (see §4) can map answer claims back to
+specific items.
 
 **Response shape.** The `/chat` response includes:
 - `answer`: the LLM's open-ended text (no longer constrained to yes/no)
@@ -495,6 +497,10 @@ logo is invisible to the geometry and fully visible to the model.
 - `pipeline`: timing breakdown [embed, fill, project, reason]
 - `prompt_sent`: the exact text sent to the LLM (query + serialized candidates)
 - `location_photo`: box location photo for positive matches (or null if model unreachable)
+- `matched_item_ids`: ids of items the answer actually names, determined by a second classification
+  call (forced `response_format: json_schema`) that runs after the main reasoning call completes;
+  `[]` if no items were named or the classification call failed — a failure here never affects
+  `answer`
 - `error`: if all LLM providers failed, the exception type; else null
 
 ---
