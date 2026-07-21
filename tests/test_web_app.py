@@ -114,6 +114,42 @@ FAKE_LLM_RESPONSE = {
 }
 
 
+def test_parse_matched_item_ids_valid_json():
+    import web_app
+
+    raw = '{"item_ids": [1, 2]}'
+    item_ids = web_app._parse_matched_item_ids(raw, valid_ids={1, 2, 3})
+
+    assert item_ids == [1, 2]
+
+
+def test_parse_matched_item_ids_drops_ids_outside_the_fill():
+    import web_app
+
+    raw = '{"item_ids": [1, 999]}'
+    item_ids = web_app._parse_matched_item_ids(raw, valid_ids={1, 2, 3})
+
+    assert item_ids == [1]
+
+
+def test_parse_matched_item_ids_falls_back_on_malformed_json():
+    import web_app
+
+    raw = "not json at all"
+    item_ids = web_app._parse_matched_item_ids(raw, valid_ids={1, 2, 3})
+
+    assert item_ids == []
+
+
+def test_parse_matched_item_ids_falls_back_on_wrong_shape():
+    import web_app
+
+    raw = '{"item_ids": "not-a-list"}'
+    item_ids = web_app._parse_matched_item_ids(raw, valid_ids={1, 2, 3})
+
+    assert item_ids == []
+
+
 def test_serialize_item_includes_id():
     import web_app
 

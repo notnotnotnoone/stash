@@ -134,6 +134,29 @@ SYSTEM_PROMPT = (
     "the box ID and location.\n"
 )
 
+MATCHED_ITEMS_RESPONSE_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "matched_items",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "item_ids": {"type": "array", "items": {"type": "integer"}},
+            },
+            "required": ["item_ids"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+CLASSIFY_PROMPT = (
+    "Below are candidate items (each starting with its id) and an answer that was already "
+    "given about them. Return the ids of every candidate the answer actually names or "
+    "asserts something about. If the answer names nothing from the candidates, return an "
+    "empty list. Do not include ids the answer doesn't actually discuss.\n\n"
+    "Candidates:\n{candidates}\n\nAnswer:\n{answer}"
+)
+
 
 def _fmt_conf(confidence: float) -> str:
     """0.98 -> '.98'. Confidences are always < 1.0, so the leading zero is dead weight."""
@@ -512,6 +535,29 @@ def _serialize_results(
         }
         for it in all_items
     ]
+
+
+def _parse_matched_item_ids(raw_content: str, valid_ids: set) -> list[int]:
+    """Parse the classification call's forced-JSON reply into a list of item ids.
+
+    On any parse or shape failure, falls back to [] rather than raising — this call's only
+    job is producing the highlight signal; a failure here must never affect the answer
+    text already determined by the main call. item_ids not present in valid_ids are
+    dropped: the classification call should only ever cite ids from the candidates it was
+    actually shown, so anything else is either a hallucination or stale and cannot be
+    resolved on the projector.
+    """
+    try:
+        parsed = json.loads(raw_content)
+        raw_ids = parsed["item_ids"]
+        if not isinstance(raw_ids, list):
+            raise ValueError("malformed shape")
+        return [i for i in raw_ids if isinstance(i, int) and i in valid_ids]
+    except Exception:
+        logger.warning(
+            "matched_item_ids parse failed, falling back to no highlights: %r", raw_content[:200]
+        )
+        return []
 
 
 def _build_user_message(query: str, filled: list[dict]) -> str:
