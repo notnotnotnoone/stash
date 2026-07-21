@@ -514,6 +514,7 @@ def _blank_done_event(answer: str, pipeline: list[dict] | None = None) -> dict:
         "prompt_sent": "",
         "location_photo": None,
         "error": None,
+        "matched_item_ids": [],
     }
 
 
@@ -795,6 +796,7 @@ async def chat(body: ChatRequest) -> StreamingResponse:
                     "prompt_sent": "",
                     "location_photo": None,
                     "error": None,
+                    "matched_item_ids": [],
                 })
                 return
 
@@ -878,6 +880,31 @@ async def chat(body: ChatRequest) -> StreamingResponse:
             answer = "".join(answer_parts)
             pipeline.append({"stage": "reason", "ms": _elapsed_ms(t0), "detail": model_detail})
 
+            # A second, blocking call that asks which of the candidates the just-completed
+            # answer actually names. Runs only on this success path — the `except RouterBusy`
+            # branches above already `return` with a `failed` frame before ever reaching here,
+            # so a total failure on the main call correctly never triggers this. Its own failure
+            # must never affect the answer already assembled above or turn this into a `failed`
+            # response — only an empty highlight list for this turn. See
+            # docs/superpowers/specs/2026-07-18-grounded-answer-highlighting-design.md section
+            # 3/5 for why this is deliberately isolated from the main call's error handling.
+            matched_item_ids: list[int] = []
+            try:
+                candidate_lines = "\n".join(serialize_item(it) for it in filled)
+                classify_response = await router.agenerate(
+                    messages=[{
+                        "role": "user",
+                        "content": CLASSIFY_PROMPT.format(candidates=candidate_lines, answer=answer),
+                    }],
+                    tier="default",
+                    response_format=MATCHED_ITEMS_RESPONSE_FORMAT,
+                )
+                raw_content = classify_response["choices"][0]["message"]["content"]
+                matched_item_ids = _parse_matched_item_ids(raw_content, filled_ids)
+            except Exception as exc:
+                logger.warning("classification call failed, falling back to no highlights: %s", exc)
+                matched_item_ids = []
+
             # The location photo is the UI's "here it is" — the whole payoff of a positive answer.
             # We only reach this point once something actually judged the candidates (a total
             # failure returns above, via the `failed` frame, without ever getting here) — so there
@@ -897,6 +924,7 @@ async def chat(body: ChatRequest) -> StreamingResponse:
                 "prompt_sent": prompt_sent,
                 "location_photo": location_photo,
                 "error": None,
+                "matched_item_ids": matched_item_ids,
             })
         except Exception as exc:
             # Backstop for the two remaining gaps identified in the second-round review: the

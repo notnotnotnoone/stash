@@ -21,7 +21,7 @@ import importlib
 import json
 import threading
 import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 import pytest
@@ -59,6 +59,25 @@ def _disable_projection_warmup():
     web_app._ENABLE_STARTUP_WARMUP = False
     yield
     web_app._ENABLE_STARTUP_WARMUP = True
+
+
+@pytest.fixture(autouse=True)
+def _default_classify_response():
+    """Task 3 added a second, blocking router.agenerate call after the main answer streams in
+    -- /chat's classification pass that produces matched_item_ids. Every pre-existing test that
+    walks the success path all the way to the final `done` frame now triggers it, so default it
+    here to a successful call reporting no matches, rather than editing every such test to know
+    about a call it isn't testing. Tests that care about matched_item_ids re-patch
+    web_app.router.agenerate within their own `with` block, which simply shadows this one for
+    the duration of that block."""
+    import web_app
+
+    with patch.object(
+        web_app.router,
+        "agenerate",
+        new=AsyncMock(return_value={"choices": [{"message": {"content": '{"item_ids": []}'}}]}),
+    ):
+        yield
 
 
 def make_item(
@@ -1573,3 +1592,88 @@ def test_system_prompt_instructs_length_matched_answers() -> None:
     import web_app
 
     assert "matched to the question" in web_app.SYSTEM_PROMPT
+
+
+async def _fake_agenerate_stream(*args, **kwargs):
+    import web_app
+
+    yield web_app.DeltaEvent(text="Yes — you have a power bank in SHED-01.")
+    yield web_app.DoneEvent(result={"model": "cerebras/zai-glm-4.7"})
+
+
+def test_chat_returns_matched_item_ids_from_classification_call(client: TestClient) -> None:
+    import web_app
+
+    classify_response = {
+        "model": "cerebras/zai-glm-4.7",
+        "choices": [{"message": {"content": '{"item_ids": [1]}'}}],
+    }
+
+    with (
+        patch.object(web_app.router, "agenerate_stream", new=_fake_agenerate_stream),
+        patch.object(
+            web_app.router, "agenerate", new=AsyncMock(return_value=classify_response)
+        ) as mock_classify,
+    ):
+        resp = client.post(
+            "/chat", json={"messages": [{"role": "user", "content": "do I have a power bank"}]}
+        )
+
+    events = _parse_sse(resp)
+    done = events[-1]
+    assert done["type"] == "done"
+    assert done["answer"] == "Yes — you have a power bank in SHED-01."
+    assert done["matched_item_ids"] == [1]
+    # the classification call actually requested the forced schema
+    assert mock_classify.call_args.kwargs["response_format"] == web_app.MATCHED_ITEMS_RESPONSE_FORMAT
+
+
+def test_chat_falls_back_to_empty_matched_item_ids_when_classification_call_fails(
+    client: TestClient,
+) -> None:
+    import web_app
+
+    with (
+        patch.object(web_app.router, "agenerate_stream", new=_fake_agenerate_stream),
+        patch.object(
+            web_app.router, "agenerate", new=AsyncMock(side_effect=RuntimeError("provider down"))
+        ),
+    ):
+        resp = client.post(
+            "/chat", json={"messages": [{"role": "user", "content": "do I have a power bank"}]}
+        )
+
+    events = _parse_sse(resp)
+    done = events[-1]
+    # the answer itself is completely unaffected by the classification call failing
+    assert done["answer"] == "Yes — you have a power bank in SHED-01."
+    assert done["matched_item_ids"] == []
+
+
+def test_chat_refusal_path_has_empty_matched_item_ids_and_skips_classification_call(
+    client: TestClient,
+) -> None:
+    import web_app
+
+    async def _fake_exhausted_stream(*args, **kwargs):
+        raise web_app.RouterBusy("all providers down")
+        yield  # pragma: no cover - makes this an async generator function
+
+    with (
+        patch.object(web_app.router, "agenerate_stream", new=_fake_exhausted_stream),
+        patch.object(web_app.router, "agenerate", new=AsyncMock()) as mock_classify,
+    ):
+        resp = client.post(
+            "/chat", json={"messages": [{"role": "user", "content": "do I have a screwdriver"}]}
+        )
+
+    events = _parse_sse(resp)
+    assert events[-1]["type"] == "failed"
+    mock_classify.assert_not_called()
+
+
+def test_chat_blank_query_has_empty_matched_item_ids(client: TestClient) -> None:
+    resp = client.post("/chat", json={"messages": [{"role": "user", "content": "   "}]})
+
+    events = _parse_sse(resp)
+    assert events[-1]["matched_item_ids"] == []
