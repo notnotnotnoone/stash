@@ -183,6 +183,11 @@ export function App() {
     [chatResponse],
   );
 
+  const matchedIds = useMemo(
+    () => (chatResponse ? chatResponse.matched_item_ids : []),
+    [chatResponse],
+  );
+
   return (
     <div className="app-shell">
       <header className="app-topbar">
@@ -219,6 +224,7 @@ export function App() {
           items={projectorItems}
           queryXyz={chatResponse ? chatResponse.query_xyz : null}
           neighbourIds={neighbourIds}
+          matchedIds={matchedIds}
           activeTag={activeTag}
           colorMode={colorMode}
           theme={theme}

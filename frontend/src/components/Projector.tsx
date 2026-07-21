@@ -25,6 +25,9 @@ export interface ProjectorProps {
   queryXyz: [number, number, number] | null
   /** ids of items the query's KNN lit up — a line is drawn to each. */
   neighbourIds: number[]
+  /** ids of items the current answer actually names — rendered larger and
+   *  in the query accent colour, distinct from the rest of the fill. */
+  matchedIds: number[]
   /** when set, items carrying this tag stay lit and the rest dim. */
   activeTag: string | null
   /** "box" colours by box_id; "cluster" colours by emergent cluster. */
@@ -47,6 +50,7 @@ export function Projector({
   items,
   queryXyz,
   neighbourIds,
+  matchedIds,
   activeTag,
   colorMode,
   theme,
@@ -82,8 +86,8 @@ export function Projector({
   // A live search dims the items that missed the token budget, so the scene
   // needs to know a query exists as well as where it landed.
   useEffect(() => {
-    sceneRef.current?.setItems(items, colorMode, activeTag, queryXyz !== null)
-  }, [items, colorMode, activeTag, queryXyz])
+    sceneRef.current?.setItems(items, colorMode, activeTag, queryXyz !== null, matchedIds)
+  }, [items, colorMode, activeTag, queryXyz, matchedIds])
 
   useEffect(() => {
     sceneRef.current?.setQuery(queryXyz, neighbourIds)
