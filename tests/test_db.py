@@ -456,3 +456,52 @@ def test_init_db_backfills_rows_left_at_zero(db_path: Path) -> None:
     row = conn.execute("SELECT token_count FROM items WHERE name = 'Old Hammer'").fetchone()
     conn.close()
     assert row[0] > 0
+
+
+def test_counts_on_empty_db(db_path: Path) -> None:
+    import stash.db as db_module
+
+    db_module.init_db()
+    assert db_module.counts() == {"boxes": 0, "items": 0}
+
+
+def test_counts_reflects_saved_boxes(db_path: Path) -> None:
+    import stash.db as db_module
+
+    db_module.init_db()
+    with patch("stash.db.embed", return_value=FAKE_VECTOR):
+        db_module.save_box("SHED-01", "shed", [{"name": "hammer"}, {"name": "nails"}])
+        db_module.save_box("ATTIC-01", "attic", [{"name": "lights"}])
+
+    assert db_module.counts() == {"boxes": 2, "items": 3}
+
+
+def test_clear_all_removes_items_and_embeddings_but_keeps_schema(db_path: Path) -> None:
+    import stash.db as db_module
+
+    db_module.init_db()
+    with patch("stash.db.embed", return_value=FAKE_VECTOR):
+        db_module.save_box("SHED-01", "shed", [{"name": "hammer"}])
+
+    db_module.clear_all()
+
+    assert db_module.counts() == {"boxes": 0, "items": 0}
+    # Schema still there — init_db can run again without error, and get_box
+    # on the now-empty box returns the empty shape rather than erroring.
+    assert db_module.get_box("SHED-01") == {"box_id": "SHED-01", "items": []}
+
+
+def test_seed_boxes_saves_each_box_and_reports_totals(db_path: Path) -> None:
+    import stash.db as db_module
+
+    db_module.init_db()
+    boxes = [
+        {"box_id": "SHED-01", "location": "shed", "items": [{"name": "hammer"}, {"name": "nails"}]},
+        {"box_id": "ATTIC-01", "location": "attic", "items": [{"name": "lights"}]},
+    ]
+
+    with patch("stash.db.embed", return_value=FAKE_VECTOR):
+        result = db_module.seed_boxes(boxes)
+
+    assert result == {"boxes": 2, "items": 3}
+    assert db_module.counts() == {"boxes": 2, "items": 3}

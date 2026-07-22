@@ -237,6 +237,45 @@ def save_box(
         conn.close()
 
 
+def counts() -> dict:
+    """Current box and item totals — box count is the number of distinct box_id
+    values, not a separate table. Used by /dev/load-demo's refuse-guardrail and
+    by the frontend's pre-confirmation display."""
+    conn = connect()
+    try:
+        row = conn.execute(
+            "SELECT COUNT(DISTINCT box_id) AS boxes, COUNT(*) AS items FROM items"
+        ).fetchone()
+        return {"boxes": row["boxes"], "items": row["items"]}
+    finally:
+        conn.close()
+
+
+def clear_all() -> None:
+    """Delete every item and embedding row. Leaves the schema and the db file
+    itself untouched — unlike demo_seed.py's CLI path, this never deletes
+    DB_PATH, since /dev/load-demo runs inside a live server process holding
+    an open connection to that file."""
+    conn = connect()
+    try:
+        conn.execute("DELETE FROM item_embeddings")
+        conn.execute("DELETE FROM items")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def seed_boxes(boxes: list[dict]) -> dict:
+    """Call save_box for each entry in `boxes` (shape: {box_id, location, items}).
+    Extracted from demo_seed.py's loop so /dev/load-demo and every demo_seed_*.py
+    script share one seeding path. Returns {"boxes": N, "items": M}."""
+    total_items = 0
+    for box in boxes:
+        result = save_box(box_id=box["box_id"], location=box["location"], items=box["items"])
+        total_items += result["saved"]
+    return {"boxes": len(boxes), "items": total_items}
+
+
 def get_box(box_id: str) -> dict:
     """Return all items stored for a given box_id.
 
