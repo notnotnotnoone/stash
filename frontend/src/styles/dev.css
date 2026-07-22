@@ -1,0 +1,46 @@
+.dev-page {
+  max-width: 480px;
+  margin: 48px auto;
+  padding: 24px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--txt);
+}
+
+.dev-warning {
+  color: var(--hit, #c0392b);
+  font-size: 13px;
+  margin-bottom: 16px;
+}
+
+.dev-counts {
+  font-size: 13px;
+  color: var(--txt-dim);
+  margin-bottom: 16px;
+}
+
+.dev-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+
+.dev-status {
+  margin-top: 16px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.dev-status-ok {
+  background: var(--panel-2);
+  color: var(--txt);
+}
+
+.dev-status-error {
+  background: color-mix(in srgb, red 12%, var(--panel));
+  color: var(--txt);
+}
