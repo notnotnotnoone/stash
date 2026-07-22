@@ -30,6 +30,9 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import demo_seed
+import demo_seed_large
+import demo_seed_mega
 import stash.db
 from stash.db import connect
 from stash.config import get as cfg
@@ -577,6 +580,18 @@ class ChatRequest(BaseModel):
     messages: list[ChatMessage]
 
 
+class LoadDemoRequest(BaseModel):
+    dataset: Literal["small", "large", "mega"]
+    confirm: bool = False
+
+
+_DEMO_DATASETS = {
+    "small": demo_seed.BOXES,
+    "large": demo_seed_large.BOXES,
+    "mega": demo_seed_mega.BOXES,
+}
+
+
 @app.get("/projection-status")
 def projection_status() -> JSONResponse:
     """Lightweight polling target for the frontend's loading indicator (see
@@ -642,6 +657,29 @@ def ingestion_prompt() -> Response:
         return Response("INGESTION_PROMPT.md has no fenced prompt block", status_code=500)
     prompt_text = text[fence_start + 4 : fence_end]
     return Response(prompt_text, media_type="text/plain")
+
+
+@app.post("/dev/load-demo")
+def dev_load_demo(body: LoadDemoRequest) -> JSONResponse:
+    """Dev-only reset-to-demo-data button's backend. Refuses to touch anything
+    if real boxes already exist unless confirm=true -- the frontend only ever
+    sends that after the user types DELETE (see ANTI_CREEP.md Part B
+    guardrails). Never reachable from the normal query UI; the frontend gates
+    this whole feature behind ?dev=1."""
+    current = stash.db.counts()
+    if current["boxes"] > 0 and not body.confirm:
+        return JSONResponse(
+            {
+                "detail": "Boxes already exist. Pass confirm=true to overwrite.",
+                "boxes": current["boxes"],
+                "items": current["items"],
+            },
+            status_code=409,
+        )
+
+    stash.db.clear_all()
+    result = stash.db.seed_boxes(_DEMO_DATASETS[body.dataset])
+    return JSONResponse(result)
 
 
 @app.get("/items")
