@@ -25,8 +25,8 @@ from typing import Literal
 
 import numpy as np
 import tiktoken
-from fastapi import FastAPI
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi import FastAPI, File, Form, UploadFile
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -50,6 +50,7 @@ logger = logging.getLogger("stash.web_app")
 app = FastAPI(title="Stash")
 
 BASE_DIR = Path(__file__).parent
+INBOX_DIR = BASE_DIR / "inbox"
 
 TOKEN_BUDGET = 4000
 FALLBACK_TOKEN_BUDGET = TOKEN_BUDGET  # the old fixed size — used as the safe second attempt
@@ -83,7 +84,7 @@ _ENABLE_STARTUP_WARMUP = True
 @app.on_event("startup")
 async def startup():
     Path("photos").mkdir(exist_ok=True)
-    Path("inbox").mkdir(exist_ok=True)
+    INBOX_DIR.mkdir(exist_ok=True)
     stash.db.init_db()
 
     if _ENABLE_STARTUP_WARMUP:
@@ -585,6 +586,62 @@ def projection_status() -> JSONResponse:
     data — a ~1s poll is the right weight for that.
     """
     return JSONResponse({"stage": _projection_stage})
+
+
+@app.post("/ingest-upload")
+async def ingest_upload(
+    box_id: str = Form(default=""),
+    location: UploadFile | None = File(None),
+    contents: UploadFile | None = File(None),
+    contents_1: UploadFile | None = File(None),
+    contents_2: UploadFile | None = File(None),
+    contents_3: UploadFile | None = File(None),
+) -> JSONResponse:
+    """Writes uploaded photos straight to inbox/{box_id}/ using the naming
+    convention INGESTION_PROMPT.md expects. No DB write, no vision call --
+    this only replaces the manual file-drop step; ingestion review still
+    happens in Claude Desktop. See ANTI_CREEP.md's non-goals."""
+    box_id = box_id.strip()
+    if not box_id:
+        return JSONResponse({"detail": "box_id is required"}, status_code=400)
+
+    uploads = {
+        "location": location,
+        "contents": contents,
+        "contents_1": contents_1,
+        "contents_2": contents_2,
+        "contents_3": contents_3,
+    }
+    provided = {name: f for name, f in uploads.items() if f is not None and f.filename}
+    if not provided:
+        return JSONResponse({"detail": "at least one photo file is required"}, status_code=400)
+
+    box_dir = INBOX_DIR / box_id
+    box_dir.mkdir(parents=True, exist_ok=True)
+
+    saved_files = []
+    for field_name, upload in provided.items():
+        ext = Path(upload.filename).suffix or ".jpg"
+        dest_name = f"{field_name}{ext}"
+        dest_path = box_dir / dest_name
+        dest_path.write_bytes(await upload.read())
+        saved_files.append(dest_name)
+
+    return JSONResponse({"box_id": box_id, "saved_files": saved_files})
+
+
+@app.get("/ingestion-prompt")
+def ingestion_prompt() -> Response:
+    """Serves INGESTION_PROMPT.md's fenced prompt block as plain text, so the
+    frontend's Copy button doesn't duplicate the prompt text at build time."""
+    path = BASE_DIR / "INGESTION_PROMPT.md"
+    text = path.read_text(encoding="utf-8")
+    fence_start = text.find("```\n")
+    fence_end = text.find("```", fence_start + 4)
+    if fence_start == -1 or fence_end == -1:
+        return Response("INGESTION_PROMPT.md has no fenced prompt block", status_code=500)
+    prompt_text = text[fence_start + 4 : fence_end]
+    return Response(prompt_text, media_type="text/plain")
 
 
 @app.get("/items")
