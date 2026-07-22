@@ -1,0 +1,49 @@
+.upload-page {
+  max-width: 480px;
+  margin: 48px auto;
+  padding: 24px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--txt);
+}
+
+.upload-hint {
+  color: var(--txt-dim);
+  font-size: 13px;
+  margin-bottom: 16px;
+}
+
+.upload-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.upload-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.upload-copy-btn {
+  margin-top: 16px;
+}
+
+.upload-status {
+  margin-top: 16px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.upload-status-ok {
+  background: var(--panel-2);
+  color: var(--txt);
+}
+
+.upload-status-error {
+  background: color-mix(in srgb, red 12%, var(--panel));
+  color: var(--txt);
+}
