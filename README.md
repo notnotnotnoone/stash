@@ -42,6 +42,14 @@ To catalog a box:
 4. Start a new conversation — Claude will ask which box to inventory
 5. Show it the photos; review the item list; confirm to save
 
+### Faster path (optional)
+
+Instead of step 1, you can open `http://localhost:8000/?upload=1` (once the app is running),
+enter the box ID, drop in the location/contents photos, and click Upload — it writes the same
+files into `inbox/{BOX_ID}/` with the same naming convention. Use its "Copy ingestion prompt"
+button to grab the text for step 3. This page never calls Claude or touches `stash.db` — it's
+only a faster way to do steps 1 and the copy in step 3; steps 2, 4, and 5 are unchanged.
+
 ## Query
 
 The query UI is a Vite/React frontend served by the same FastAPI process as the API. Build it
