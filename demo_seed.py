@@ -279,14 +279,11 @@ def main():
     db.init_db()
 
     for box in BOXES:
-        print(f"Seeding {box['box_id']} ({len(box['items'])} items)...", end=" ", flush=True)
-        result = db.save_box(
-            box_id=box["box_id"],
-            location=box["location"],
-            items=box["items"],
-        )
         tag_summary = sorted({t["tag"] for item in box["items"] for t in item["tags"]})
-        print(f"saved {result['saved']} items — tags: {', '.join(tag_summary)}")
+        print(f"Seeding {box['box_id']} ({len(box['items'])} items) — tags: {', '.join(tag_summary)}")
+
+    result = db.seed_boxes(BOXES)
+    print(f"\nSaved {result['items']} items across {result['boxes']} boxes.")
 
     print("\nDone. Run: python web_app.py")
     print("Then open: http://localhost:8000")

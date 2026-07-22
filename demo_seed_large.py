@@ -2738,19 +2738,13 @@ def main():
     print("Initializing DB...")
     db.init_db()
 
-    total_items = 0
     for box in BOXES:
-        print(f"Seeding {box['box_id']} ({len(box['items'])} items)...", end=" ", flush=True)
-        result = db.save_box(
-            box_id=box["box_id"],
-            location=box["location"],
-            items=box["items"],
-        )
-        total_items += result['saved']
         tag_summary = sorted({t["tag"] for item in box["items"] for t in item["tags"]})
-        print(f"saved {result['saved']} items — tags: {', '.join(tag_summary)}")
+        print(f"Seeding {box['box_id']} ({len(box['items'])} items) — tags: {', '.join(tag_summary)}")
 
-    print(f"\nDone. Seeded {total_items} total items across {len(BOXES)} boxes.")
+    result = db.seed_boxes(BOXES)
+
+    print(f"\nDone. Seeded {result['items']} total items across {result['boxes']} boxes.")
     print("Run: python web_app.py")
     print("Then open: http://127.0.0.1:47821")
 
