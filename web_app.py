@@ -619,6 +619,8 @@ async def ingest_upload(
     box_id = box_id.strip()
     if not box_id:
         return JSONResponse({"detail": "box_id is required"}, status_code=400)
+    if "/" in box_id or "\\" in box_id or ".." in box_id:
+        return JSONResponse({"detail": "box_id contains invalid characters"}, status_code=400)
 
     uploads = {
         "location": location,

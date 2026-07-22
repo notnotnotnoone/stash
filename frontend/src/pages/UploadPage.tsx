@@ -12,9 +12,21 @@ export function UploadPage() {
   const [contentsFiles, setContentsFiles] = useState<File[]>([]);
   const [status, setStatus] = useState<UploadStatus>({ kind: "idle" });
   const [copyLabel, setCopyLabel] = useState("Copy ingestion prompt");
+  const [copyError, setCopyError] = useState<string | null>(null);
+
+  const MAX_CONTENTS_PHOTOS = 3;
 
   const handleContentsChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
-    setContentsFiles(Array.from(e.target.files ?? []));
+    const selected = Array.from(e.target.files ?? []);
+    if (selected.length > MAX_CONTENTS_PHOTOS) {
+      setStatus({
+        kind: "error",
+        message: `You selected ${selected.length} contents photos, but only the first ${MAX_CONTENTS_PHOTOS} will be uploaded — the endpoint supports up to ${MAX_CONTENTS_PHOTOS} contents photos.`,
+      });
+      setContentsFiles(selected.slice(0, MAX_CONTENTS_PHOTOS));
+      return;
+    }
+    setContentsFiles(selected);
   }, []);
 
   const handleSubmit = useCallback(
@@ -46,11 +58,13 @@ export function UploadPage() {
     fetchIngestionPrompt()
       .then((text) => copyText(text))
       .then(() => {
+        setCopyError(null);
         setCopyLabel("Copied!");
         setTimeout(() => setCopyLabel("Copy ingestion prompt"), 2000);
       })
       .catch((err: unknown) => {
-        setStatus({ kind: "error", message: err instanceof Error ? err.message : "Could not copy prompt." });
+        setCopyError(err instanceof Error ? err.message : "Could not copy prompt.");
+        setTimeout(() => setCopyError(null), 4000);
       });
   }, []);
 
@@ -74,7 +88,7 @@ export function UploadPage() {
         </label>
 
         <label className="upload-field">
-          Contents photo(s)
+          Contents photo(s) (up to {MAX_CONTENTS_PHOTOS})
           <input type="file" accept="image/*" multiple onChange={handleContentsChange} />
         </label>
 
@@ -86,6 +100,11 @@ export function UploadPage() {
       <button type="button" className="upload-copy-btn" onClick={handleCopyPrompt}>
         {copyLabel}
       </button>
+      {copyError && (
+        <div className="upload-status upload-status-error" role="alert">
+          {copyError}
+        </div>
+      )}
 
       {status.kind === "done" && (
         <div className="upload-status upload-status-ok" role="status">

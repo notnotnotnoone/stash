@@ -68,6 +68,23 @@ def test_ingest_upload_rejects_no_photos(client: TestClient) -> None:
     assert resp.status_code == 400
 
 
+def test_ingest_upload_rejects_path_traversal_box_id(client: TestClient, tmp_path: Path) -> None:
+    resp = client.post(
+        "/ingest-upload",
+        data={"box_id": "../../etc"},
+        files={"location": ("loc.jpg", b"x", "image/jpeg")},
+    )
+    assert resp.status_code == 400
+
+    inbox_dir = tmp_path / "inbox"
+    # Nothing should have been created outside the inbox directory, and the
+    # inbox directory itself should not contain an escaped "etc" folder.
+    assert not (tmp_path / "etc").exists()
+    if inbox_dir.exists():
+        for child in inbox_dir.rglob("*"):
+            assert child.is_relative_to(inbox_dir)
+
+
 def test_ingestion_prompt_returns_prompt_text(client: TestClient) -> None:
     resp = client.get("/ingestion-prompt")
     assert resp.status_code == 200
