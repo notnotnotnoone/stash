@@ -159,3 +159,15 @@ export type ChatStreamEvent =
   | DeltaEvent
   | DoneEvent
   | FailedEvent;
+
+export interface IngestUploadResponse {
+  box_id: string;
+  saved_files: string[];
+}
+
+export type DemoDataset = "small" | "large" | "mega";
+
+export interface LoadDemoResponse {
+  boxes: number;
+  items: number;
+}

@@ -19,6 +19,9 @@ export default defineConfig({
       "/items": "http://127.0.0.1:47821",
       "/chat": "http://127.0.0.1:47821",
       "/photos": "http://127.0.0.1:47821",
+      "/ingest-upload": "http://127.0.0.1:47821",
+      "/ingestion-prompt": "http://127.0.0.1:47821",
+      "/dev/load-demo": "http://127.0.0.1:47821",
     },
   },
 })

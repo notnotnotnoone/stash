@@ -9,7 +9,14 @@
  *  catching and rendering the error; a failed chat turn must never blank the
  *  map (see App.tsx).
  */
-import type { ChatMessage, ChatStreamEvent, ItemsResponse } from "@/types";
+import type {
+  ChatMessage,
+  ChatStreamEvent,
+  IngestUploadResponse,
+  ItemsResponse,
+  LoadDemoResponse,
+  DemoDataset,
+} from "@/types";
 
 /** fetch() itself throws a bare `TypeError: Failed to fetch` (Chrome) /
  *  `NetworkError when attempting to fetch resource.` (Firefox) when the
@@ -57,6 +64,34 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export async function fetchItems(): Promise<ItemsResponse> {
   return requestJson<ItemsResponse>("/items");
+}
+
+export async function uploadInbox(
+  boxId: string,
+  files: Record<string, File>,
+): Promise<IngestUploadResponse> {
+  const form = new FormData();
+  form.append("box_id", boxId);
+  for (const [field, file] of Object.entries(files)) {
+    form.append(field, file);
+  }
+  return requestJson<IngestUploadResponse>("/ingest-upload", { method: "POST", body: form });
+}
+
+export async function fetchIngestionPrompt(): Promise<string> {
+  const resp = await fetch("/ingestion-prompt");
+  if (!resp.ok) {
+    throw new Error(`${resp.status} ${resp.statusText} from /ingestion-prompt`);
+  }
+  return resp.text();
+}
+
+export async function loadDemo(dataset: DemoDataset, confirm: boolean): Promise<LoadDemoResponse> {
+  return requestJson<LoadDemoResponse>("/dev/load-demo", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ dataset, confirm }),
+  });
 }
 
 /** SSE frames are separated by a blank line; each is `data: <json>`. A
