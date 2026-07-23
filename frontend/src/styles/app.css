@@ -57,9 +57,40 @@ body,
   color: var(--txt-dim);
 }
 
-.theme-toggle {
+.upload-link {
   flex: 0 0 auto;
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 var(--gap-3);
+  border-radius: 16px;
+  border: 1px solid var(--ink-border);
+  background: var(--panel-wash);
+  color: var(--txt-dim);
+  font-size: var(--t-sm);
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.upload-link:hover {
+  color: var(--txt);
+  background: var(--panel-focus);
+}
+
+.upload-link:focus-visible {
+  outline: 2px solid var(--txt);
+  outline-offset: 2px;
+}
+
+.upload-link.dev-link {
+  margin-left: 0;
+}
+
+.theme-toggle {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: center;

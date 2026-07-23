@@ -15,6 +15,7 @@ import type {
   IngestUploadResponse,
   ItemsResponse,
   LoadDemoResponse,
+  ProjectionStage,
   DemoDataset,
 } from "@/types";
 
@@ -64,6 +65,11 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export async function fetchItems(): Promise<ItemsResponse> {
   return requestJson<ItemsResponse>("/items");
+}
+
+export async function fetchProjectionStatus(): Promise<ProjectionStage> {
+  const { stage } = await requestJson<{ stage: ProjectionStage }>("/projection-status");
+  return stage;
 }
 
 export async function uploadInbox(

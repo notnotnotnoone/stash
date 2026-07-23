@@ -1,4 +1,4 @@
-import { Moon, Sun } from "lucide-react";
+import { Moon, Sun, Upload, Wrench } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -20,6 +20,7 @@ import {
   turnsToMessages,
   type ChatTurn,
 } from "@/lib/chat";
+import { pollProjectionStatus } from "@/lib/projectionStatus";
 import type { ColorMode, ProjectorItem } from "@/lib/scene";
 import {
   applyTheme,
@@ -30,7 +31,7 @@ import {
   toggleTheme,
   type Theme,
 } from "@/lib/theme";
-import type { ChatResponse, Item, ItemsItem, ProjectionMeta } from "@/types";
+import type { ChatResponse, Item, ItemsItem, ProjectionMeta, ProjectionStage } from "@/types";
 import "@/styles/tokens.css";
 import "@/styles/app.css";
 
@@ -74,6 +75,7 @@ function toSelectedItem(item: ProjectorItem): Item {
 export function App() {
   const [items, setItems] = useState<ItemsItem[]>([]);
   const [projection, setProjection] = useState<ProjectionMeta | null>(null);
+  const [projectionStage, setProjectionStage] = useState<ProjectionStage>("idle");
   const [boxes, setBoxes] = useState<string[]>([]);
   const [tags, setTags] = useState<string[]>([]);
   const [activeTag, setActiveTag] = useState<string | null>(null);
@@ -109,9 +111,17 @@ export function App() {
   }, []);
 
   // The map renders populated before any search — the app's resting state is
-  // your inventory, sitting in space.
+  // your inventory, sitting in space. While that first fetch is in flight, a
+  // cold backend may still be warming up its projection cache (17-79s on a
+  // real restart) — poll /projection-status so Projector can show what's
+  // actually happening instead of a static "No items yet." Polling stops the
+  // moment fetchItems settles (or this unmounts) — it's only meant to cover
+  // that initial wait, not run forever.
   useEffect(() => {
     let cancelled = false;
+    const stopPolling = pollProjectionStatus((stage) => {
+      if (!cancelled) setProjectionStage(stage);
+    });
     fetchItems()
       .then((data) => {
         if (cancelled) return;
@@ -123,9 +133,11 @@ export function App() {
       .catch((err: unknown) => {
         if (cancelled) return;
         setError(err instanceof Error ? err.message : "Failed to load inventory.");
-      });
+      })
+      .finally(() => stopPolling());
     return () => {
       cancelled = true;
+      stopPolling();
     };
   }, []);
 
@@ -202,6 +214,14 @@ export function App() {
           colorMode={colorMode}
           onSetColorMode={setColorMode}
         />
+        <a href="/?upload=1" className="upload-link" title="Add photos of a new box">
+          <Upload size={14} />
+          Add photos
+        </a>
+        <a href="/?dev=1" className="upload-link dev-link" title="Dev tools — load demo data">
+          <Wrench size={14} />
+          Dev tools
+        </a>
         <button
           type="button"
           className="theme-toggle"
@@ -222,6 +242,7 @@ export function App() {
       <main className="app-projector">
         <Projector
           items={projectorItems}
+          projectionStage={projectionStage}
           queryXyz={chatResponse ? chatResponse.query_xyz : null}
           neighbourIds={neighbourIds}
           matchedIds={matchedIds}

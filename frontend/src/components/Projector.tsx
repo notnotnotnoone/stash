@@ -8,6 +8,8 @@
 
 import { useEffect, useRef, useState } from "react"
 
+import { ThinkingRow } from "@/components/ThinkingRow"
+import { emptyStateLabel } from "@/lib/projectionStatus"
 import {
   createScene,
   hoverLabel,
@@ -15,12 +17,16 @@ import {
   type ProjectorItem,
   type SceneHandle,
 } from "@/lib/scene"
+import type { ProjectionStage } from "@/types"
 // Imported here so the projector is self-sufficient: every colour it draws
 // comes from this file, and nothing else in the app imports it yet.
 import "@/styles/tokens.css"
 
 export interface ProjectorProps {
   items: ProjectorItem[]
+  /** Polled cold-start stage from GET /projection-status, via App.tsx — see
+   *  emptyStateLabel for how it maps to the empty-state's loading text. */
+  projectionStage: ProjectionStage
   /** null when no search is active. */
   queryXyz: [number, number, number] | null
   /** ids of items the query's KNN lit up — a line is drawn to each. */
@@ -48,6 +54,7 @@ interface HoverState {
 
 export function Projector({
   items,
+  projectionStage,
   queryXyz,
   neighbourIds,
   matchedIds,
@@ -102,6 +109,8 @@ export function Projector({
     sceneRef.current?.refreshTheme()
   }, [theme])
 
+  const stageLabel = emptyStateLabel(projectionStage)
+
   return (
     <div style={{ position: "relative", width: "100%", height: "100%", background: "var(--bg)" }}>
       <canvas ref={canvasRef} style={{ display: "block", width: "100%", height: "100%" }} />
@@ -114,11 +123,15 @@ export function Projector({
             display: "grid",
             placeItems: "center",
             pointerEvents: "none",
-            color: "var(--txt-dim)",
-            font: `var(--t-base) var(--sans)`,
           }}
         >
-          No items yet
+          {stageLabel ? (
+            <ThinkingRow label={stageLabel} />
+          ) : (
+            <span style={{ color: "var(--txt-dim)", font: `var(--t-base) var(--sans)` }}>
+              No items yet
+            </span>
+          )}
         </div>
       )}
 

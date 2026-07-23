@@ -1,5 +1,16 @@
 # Stash — instructions for Claude
 
+## Check ANTI_CREEP.md before proposing or building new scope
+
+`ANTI_CREEP.md` at the repo root is a hard boundary, not a suggestion — it exists because this
+project's owner builds agentic frameworks professionally, and that mindset produces unasked-for
+infrastructure on personal projects. Before proposing a new feature, a new endpoint, a new
+service, or any design doc, read `ANTI_CREEP.md` and run its four-question test. If a feature
+doesn't pass, say so directly instead of building it, and suggest logging it in that file's
+proposed-and-rejected history instead. Also check `ANTI_CREEP.md`'s "What finished means"
+section before treating any new work as owed scope — if all five criteria are already met, the
+default answer to "should we build X" is no, not "sure, why not."
+
 ## Keep documentation current as you work
 
 `README.md` and `docs/ARCHITECTURE.md` describe the app as it exists today, not as it existed

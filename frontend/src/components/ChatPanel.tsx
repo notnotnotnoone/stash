@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, type FormEvent, type KeyboardEvent } from "react";
 import { ArrowUp } from "lucide-react";
 
+import { ThinkingRow } from "@/components/ThinkingRow";
 import type { ChatTurn, RetryStatus } from "@/lib/chat";
 import "@/styles/chat.css";
 
@@ -23,39 +24,17 @@ function formatMs(ms: number): string {
   return `${Math.round(ms)}ms`;
 }
 
-function ThinkingRow({ retryStatus }: { retryStatus: RetryStatus | null | undefined }) {
-  return (
-    <div className="thinking" aria-live="polite">
-      <svg
-        width="16"
-        height="16"
-        viewBox="0 0 19 19"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-        aria-hidden="true"
-      >
-        <path
-          className="loader-path"
-          d="M4.43431 2.42415C-0.789139 6.90104 1.21472 15.2022 8.434 15.9242C15.5762 16.6384 18.8649 9.23035 15.9332 4.5183C14.1316 1.62255 8.43695 0.0528911 7.51841 3.33733C6.48107 7.04659 15.2699 15.0195 17.4343 16.9241"
-          stroke="currentColor"
-          strokeWidth={2}
-          strokeLinecap="round"
-        />
-      </svg>
-      <span className="shimmer">
-        {retryStatus
-          ? `trying model ${retryStatus.attempt} of ${retryStatus.maxAttempts}…`
-          : "thinking…"}
-      </span>
-    </div>
-  );
+function retryLabel(retryStatus: RetryStatus | null | undefined): string {
+  return retryStatus
+    ? `trying model ${retryStatus.attempt} of ${retryStatus.maxAttempts}…`
+    : "thinking…";
 }
 
 function AssistantTurn({ turn }: { turn: ChatTurn }) {
   if (turn.streaming && !turn.content) {
     // No text yet — either still searching for a working model (show retry
     // progress) or a model just committed and hasn't sent its first delta.
-    return <ThinkingRow retryStatus={turn.retryStatus} />;
+    return <ThinkingRow label={retryLabel(turn.retryStatus)} />;
   }
 
   return (

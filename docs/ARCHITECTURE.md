@@ -97,10 +97,19 @@ warm up the 3D projection cache. This moves the cost of the first user request's
 into app startup instead. If the database is empty or the warm-up fails for any reason, it is
 silent — the first real request pays the cost itself, same as if the warm-up had never existed.
 
-The frontend can poll `/projection-status` (~1s interval) to show a loading indicator while the
-warm-up is in progress. The endpoint returns `{"stage": "idle" | "embedding" | "fitting"}` to
-show what the projection pipeline is currently doing. This is lightweight polling, not full
+The frontend polls `/projection-status` (~1s interval, via `lib/projectionStatus.ts`'s
+`pollProjectionStatus`) to show a loading indicator while the warm-up is in progress. The endpoint
+returns `{"stage": "idle" | "reading_inventory" | "computing_layout" | "grouping_items" | "ready"}`
+to show what the projection pipeline is currently doing. This is lightweight polling, not full
 streaming — it is "is it still working, roughly what's it doing," not incremental data.
+
+`App.tsx`'s mount effect starts this poll alongside its initial `GET /items` call and stops it the
+moment that call resolves or errors — polling never runs longer than that first load.
+`Projector.tsx`'s empty state (`items.length === 0`) renders the polled stage as human-readable
+text with a spinner (`components/ThinkingRow.tsx`, shared with `ChatPanel.tsx`'s in-flight-turn
+indicator) whenever the stage is one of the three in-progress values; `"idle"` (nothing has ever
+run — a genuinely empty inventory) and `"ready"` (the fit already finished) both fall back to the
+plain "No items yet" text instead.
 
 **FlexRouter** (a proprietary tool) fronts several LLM providers, routing requests and failing
 over silently between them based on availability and rate limits. That silence is why the `/chat`

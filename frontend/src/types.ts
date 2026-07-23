@@ -120,6 +120,17 @@ export interface ItemsResponse {
   projection: ProjectionMeta | null;
 }
 
+/** Mirrors web_app.py's STAGE_* constants — what GET /projection-status
+ *  reports the warm-up/refit path is currently doing. "idle" means nothing
+ *  has ever run in this process; "ready" is the terminal state once a fit
+ *  completes (cache hits after that don't move the stage further). */
+export type ProjectionStage =
+  | "idle"
+  | "reading_inventory"
+  | "computing_layout"
+  | "grouping_items"
+  | "ready";
+
 export interface AttemptEvent {
   type: "attempt";
   attempt: number;
