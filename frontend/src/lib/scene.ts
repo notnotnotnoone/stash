@@ -563,6 +563,24 @@ const MATCHED_TOKEN = "--query"
  *  read as "the answer" at a glance against the rest of the fill. */
 const MATCHED_SCALE = 1.8
 const CAMERA_EASE = 0.06
+
+/** OrbitControls' dampingFactor — how quickly orbit/zoom momentum settles.
+ *  Lower than three.js's own default (0.05) for a slightly heavier, more
+ *  confident feel; still nowhere near a physics simulation — this is the
+ *  one existing knob enableDamping already exposes, not a new dependency. */
+const ORBIT_DAMPING_FACTOR = 0.06
+
+/** How long the camera must sit untouched before auto-pan engages. Long
+ *  enough that a user actively orbiting or reading the map never sees it
+ *  kick in uninvited; short enough that a genuinely idle map doesn't just
+ *  sit dead. */
+const AUTO_PAN_IDLE_MS = 3500
+
+/** OrbitControls' autoRotateSpeed units (see its docs — not degrees or
+ *  radians). Default (2.0) reads as a brisk demo spin; this is much
+ *  slower, so the map drifts rather than spins. */
+const AUTO_PAN_SPEED = 0.35
+
 /** Was the Points raycaster's screen-space pick tolerance; now the radius of
  *  an invisible, larger-than-visible pick sphere per instance (see the
  *  picking section below). Same intent — "a click near a small dot should
@@ -620,7 +638,25 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
 
   const controls = new OrbitControls(camera, canvas)
   controls.enableDamping = true
-  controls.dampingFactor = 0.08
+  controls.dampingFactor = ORBIT_DAMPING_FACTOR
+  controls.autoRotateSpeed = AUTO_PAN_SPEED
+
+  // Auto-pan on idle: a resting map should drift slowly rather than sit
+  // dead, but must never fight a user who's actively orbiting it, and must
+  // respect prefers-reduced-motion the same way every other animated
+  // addition in this file does.
+  let autoPanTimer: ReturnType<typeof setTimeout> | null = null
+  function armAutoPan() {
+    if (autoPanTimer) clearTimeout(autoPanTimer)
+    controls.autoRotate = false
+    if (prefersReducedMotion()) return
+    autoPanTimer = setTimeout(() => {
+      controls.autoRotate = true
+    }, AUTO_PAN_IDLE_MS)
+  }
+  controls.addEventListener("start", armAutoPan)
+  controls.addEventListener("end", armAutoPan)
+  armAutoPan()
 
   // --- image-based lighting -----------------------------------------------------
   // The single biggest lever for "reads as a real ball, not a flat circle,
@@ -1117,6 +1153,9 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
     canvas.removeEventListener("pointermove", onPointerMove)
     canvas.removeEventListener("pointerleave", onPointerLeave)
     canvas.removeEventListener("click", onClick as EventListener)
+    if (autoPanTimer) clearTimeout(autoPanTimer)
+    controls.removeEventListener("start", armAutoPan)
+    controls.removeEventListener("end", armAutoPan)
     controls.dispose()
     envTexture?.dispose()
     sphereGeometry.dispose()
