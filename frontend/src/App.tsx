@@ -141,6 +141,44 @@ export function App() {
     };
   }, []);
 
+  // The inventory can change out from under this page without it ever
+  // navigating anywhere: the Dev tools page (?dev=1) is a separate tab, not a
+  // route in this app, so loading demo data there — or ingesting a box via
+  // Claude Desktop/MCP — leaves this tab's one-time mount fetch stale with no
+  // signal that anything happened. Re-fetch whenever this tab becomes the
+  // active one again: on regaining visibility (switching back from another
+  // tab or app — the common case, since the dev page is almost always used
+  // in a second tab) and on a bfcache restore (the browser Back button
+  // resurrecting this page instead of re-running the mount effect above).
+  // Deliberately not polling on an interval or opening a websocket — this
+  // only re-checks when a human plausibly just looked at the tab again.
+  useEffect(() => {
+    const refresh = () => {
+      fetchItems()
+        .then((data) => {
+          setItems(data.items);
+          setProjection(data.projection);
+          setBoxes(data.boxes);
+          setTags(data.tags);
+        })
+        .catch((err: unknown) => {
+          setError(err instanceof Error ? err.message : "Failed to load inventory.");
+        });
+    };
+    const handlePageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) refresh();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    window.addEventListener("pageshow", handlePageShow);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.removeEventListener("pageshow", handlePageShow);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, []);
+
   const handleSend = useCallback(
     (e: FormEvent<HTMLFormElement>) => {
       e.preventDefault();

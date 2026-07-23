@@ -14,6 +14,18 @@
   margin-bottom: 16px;
 }
 
+.dev-back-link {
+  display: inline-block;
+  color: var(--txt-dim);
+  font-size: 13px;
+  margin-bottom: 16px;
+  text-decoration: none;
+}
+
+.dev-back-link:hover {
+  text-decoration: underline;
+}
+
 .dev-counts {
   font-size: 13px;
   color: var(--txt-dim);
@@ -28,6 +40,37 @@
   margin-bottom: 12px;
 }
 
+.dev-field select,
+.dev-field input {
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--ink-border);
+  background: var(--panel-2);
+  color: var(--txt);
+  font-size: 13px;
+}
+
+.dev-page button[type="button"] {
+  padding: 9px 16px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--query-border);
+  background: var(--query);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 0.15s ease, opacity 0.15s ease;
+}
+
+.dev-page button[type="button"]:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.dev-page button[type="button"]:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .dev-status {
   margin-top: 16px;
   padding: 8px 12px;
@@ -38,6 +81,48 @@
 .dev-status-ok {
   background: var(--panel-2);
   color: var(--txt);
+}
+
+.dev-status-progress {
+  background: var(--panel-2);
+  color: var(--txt);
+}
+
+.dev-progress-text {
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.dev-progress-bar {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--ink-border);
+  overflow: hidden;
+}
+
+.dev-progress-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--query);
+  transition: width 0.2s ease;
+}
+
+.dev-progress-bar[data-indeterminate="true"] .dev-progress-fill {
+  width: 30%;
+  animation: dev-progress-sweep 1.1s ease-in-out infinite;
+}
+
+@keyframes dev-progress-sweep {
+  0% {
+    left: -30%;
+  }
+  100% {
+    left: 100%;
+  }
 }
 
 .dev-status-error {

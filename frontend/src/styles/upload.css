@@ -27,8 +27,73 @@
   font-size: 13px;
 }
 
+.upload-field input[type="text"],
+.upload-field input:not([type="file"]) {
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--ink-border);
+  background: var(--panel-2);
+  color: var(--txt);
+  font-size: 13px;
+}
+
+.upload-field input[type="file"] {
+  color: var(--txt-dim);
+  font-size: 12.5px;
+}
+
+.upload-field textarea {
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--ink-border);
+  background: var(--panel-2);
+  color: var(--txt);
+  font-size: 12.5px;
+  font-family: monospace;
+  resize: vertical;
+}
+
+.upload-items-form {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.upload-form button[type="submit"] {
+  padding: 9px 16px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--query-border);
+  background: var(--query);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 0.15s ease, opacity 0.15s ease;
+}
+
+.upload-form button[type="submit"]:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.upload-form button[type="submit"]:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .upload-copy-btn {
   margin-top: 16px;
+  padding: 8px 14px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--ink-border);
+  background: var(--panel-wash);
+  color: var(--txt);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.upload-copy-btn:hover {
+  background: var(--panel-focus);
 }
 
 .upload-status {

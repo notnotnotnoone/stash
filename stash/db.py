@@ -4,6 +4,7 @@ import json
 import sqlite3
 import struct
 from pathlib import Path
+from typing import Callable
 
 import sqlite_vec
 import openai
@@ -44,8 +45,16 @@ def _estimate_line_tokens(
 
 
 def connect() -> sqlite3.Connection:
-    """Open a connection with sqlite-vec loaded."""
-    conn = sqlite3.connect(DB_PATH)
+    """Open a connection with sqlite-vec loaded.
+
+    timeout=30 (vs. sqlite3's 5s default): every write path here opens a fresh
+    connection per call (save_box, save_box_batched, clear_all, ...) rather than
+    holding one open, so two requests landing close together is routine, not a
+    bug -- the default 5s window was observed giving up mid-write ("database is
+    locked") during a bulk load while another request touched the DB
+    concurrently. 30s just waits out that overlap instead of failing on it.
+    """
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.enable_load_extension(True)
     sqlite_vec.load(conn)
     conn.enable_load_extension(False)
@@ -161,6 +170,94 @@ def embed(text: str) -> list[float]:
     return response.data[0].embedding
 
 
+EMBED_BATCH_SIZE = 100
+
+
+def embed_batch(
+    texts: list[str], on_progress: Callable[[int, int], None] | None = None
+) -> list[list[float]]:
+    """Return one embedding per input text, same order, via OpenAI requests batched
+    EMBED_BATCH_SIZE at a time (well under the API's per-request limits).
+
+    on_progress(done, total), if given, is called after each chunk completes — the
+    only way the caller (a long-running synchronous request) has to report progress
+    to a concurrent status-polling request, since there's no other shared state.
+
+    Only used by save_box_batched — real box uploads go through save_box/embed
+    (one call per item), which every test in test_db.py/test_web_app.py/
+    test_mcp_server.py/test_dev_load_demo.py mocks; leaving that path untouched
+    keeps those mocks valid. This function exists for bulk demo seeding, where
+    thousands of sequential round-trips dominate wall time.
+    """
+    if not texts:
+        return []
+    client = openai.OpenAI(api_key=cfg("openai_api_key"))
+    vectors: list[list[float]] = []
+    for i in range(0, len(texts), EMBED_BATCH_SIZE):
+        chunk = texts[i : i + EMBED_BATCH_SIZE]
+        response = client.embeddings.create(model="text-embedding-3-small", input=chunk)
+        vectors.extend(row.embedding for row in response.data)
+        if on_progress is not None:
+            on_progress(len(vectors), len(texts))
+    return vectors
+
+
+def _insert_item_row(
+    conn: sqlite3.Connection,
+    box_id: str,
+    location: str,
+    loc_photo: str | None,
+    con_photo: str | None,
+    item: dict,
+    vector: list[float],
+) -> None:
+    """Write one item + its embedding. Shared by save_box and save_box_batched —
+    the two differ only in how `vector` was obtained (per-item vs. batched)."""
+    name = item["name"]
+    tags = item.get("tags", [])
+    attributes = item.get("attributes", [])
+    quantity = item.get("quantity", 1)
+    confidence = item.get("confidence", "confirmed")
+    notes = item.get("notes")
+
+    token_count = _estimate_line_tokens(name, box_id, location, tags, attributes)
+
+    cursor = conn.execute(
+        """INSERT INTO items
+           (name, box_id, location, location_photo, contents_photo,
+            tags, attributes, quantity, confidence, notes, token_count)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (name, box_id, location, loc_photo, con_photo,
+         json.dumps(tags), json.dumps(attributes), quantity, confidence, notes,
+         token_count),
+    )
+    row_id = cursor.lastrowid
+
+    blob = struct.pack(f"{len(vector)}f", *vector)
+    conn.execute(
+        "INSERT INTO item_embeddings(rowid, embedding) VALUES (?, ?)",
+        (row_id, blob),
+    )
+
+
+def _delete_box_rows(conn: sqlite3.Connection, box_id: str) -> None:
+    """Delete existing items + embeddings for box_id. Shared by save_box and
+    save_box_batched."""
+    existing_ids = [
+        row[0]
+        for row in conn.execute(
+            "SELECT id FROM items WHERE box_id = ?", (box_id,)
+        ).fetchall()
+    ]
+    if existing_ids:
+        placeholders = ",".join("?" * len(existing_ids))
+        conn.execute(
+            f"DELETE FROM item_embeddings WHERE rowid IN ({placeholders})",
+            existing_ids,
+        )
+    conn.execute("DELETE FROM items WHERE box_id = ?", (box_id,))
+
+
 def save_box(
     box_id: str,
     location: str,
@@ -182,51 +279,51 @@ def save_box(
 
     conn = connect()
     try:
-        # Delete existing rows for this box_id
-        existing_ids = [
-            row[0]
-            for row in conn.execute(
-                "SELECT id FROM items WHERE box_id = ?", (box_id,)
-            ).fetchall()
-        ]
-        if existing_ids:
-            placeholders = ",".join("?" * len(existing_ids))
-            conn.execute(
-                f"DELETE FROM item_embeddings WHERE rowid IN ({placeholders})",
-                existing_ids,
-            )
-        conn.execute("DELETE FROM items WHERE box_id = ?", (box_id,))
+        _delete_box_rows(conn, box_id)
 
         loc_photo = location_photo or None
         con_photo = contents_photo or None
 
         for item in items:
-            name = item["name"]
-            tags = item.get("tags", [])
-            attributes = item.get("attributes", [])
-            quantity = item.get("quantity", 1)
-            confidence = item.get("confidence", "confirmed")
-            notes = item.get("notes")
+            vector = embed(embed_text(item["name"], item.get("attributes", [])))
+            _insert_item_row(conn, box_id, location, loc_photo, con_photo, item, vector)
 
-            vector = embed(embed_text(name, attributes))
-            token_count = _estimate_line_tokens(name, box_id, location, tags, attributes)
+        conn.commit()
+        return {"saved": len(items), "box_id": box_id}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
-            cursor = conn.execute(
-                """INSERT INTO items
-                   (name, box_id, location, location_photo, contents_photo,
-                    tags, attributes, quantity, confidence, notes, token_count)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (name, box_id, location, loc_photo, con_photo,
-                 json.dumps(tags), json.dumps(attributes), quantity, confidence, notes,
-                 token_count),
-            )
-            row_id = cursor.lastrowid
 
-            blob = struct.pack(f"{len(vector)}f", *vector)
-            conn.execute(
-                "INSERT INTO item_embeddings(rowid, embedding) VALUES (?, ?)",
-                (row_id, blob),
-            )
+def save_box_batched(
+    box_id: str,
+    location: str,
+    items: list[dict],
+    location_photo: str | None = None,
+    contents_photo: str | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+) -> dict:
+    """Same contract as save_box, but embeds all items via embed_batch (a handful
+    of batched OpenAI requests) instead of one call per item. Only used by the
+    bulk demo-seeding path — see embed_batch's docstring for why save_box itself
+    stays untouched."""
+    for item in items:
+        validate_item(item)
+
+    conn = connect()
+    try:
+        _delete_box_rows(conn, box_id)
+
+        loc_photo = location_photo or None
+        con_photo = contents_photo or None
+
+        texts = [embed_text(item["name"], item.get("attributes", [])) for item in items]
+        vectors = embed_batch(texts, on_progress=on_progress)
+
+        for item, vector in zip(items, vectors):
+            _insert_item_row(conn, box_id, location, loc_photo, con_photo, item, vector)
 
         conn.commit()
         return {"saved": len(items), "box_id": box_id}
@@ -273,6 +370,39 @@ def seed_boxes(boxes: list[dict]) -> dict:
     for box in boxes:
         result = save_box(box_id=box["box_id"], location=box["location"], items=box["items"])
         total_items += result["saved"]
+    return {"boxes": len(boxes), "items": total_items}
+
+
+def seed_boxes_batched(
+    boxes: list[dict], on_progress: Callable[[int, int], None] | None = None
+) -> dict:
+    """Same contract as seed_boxes, but calls save_box_batched instead of save_box.
+    For demo_seed_mega.py's ~2500-item dataset, where thousands of sequential
+    embed() round-trips (seed_boxes' path) would otherwise dominate wall time.
+
+    on_progress(done, total) is called across the *whole* dataset, not reset per
+    box — each box's own progress is offset by how many items came before it, so
+    a caller polling this sees one steadily-increasing count instead of it
+    resetting to 0 at every box boundary.
+    """
+    grand_total = sum(len(box["items"]) for box in boxes)
+    done_before_this_box = 0
+    total_items = 0
+    for box in boxes:
+        offset = done_before_this_box
+
+        def box_progress(done: int, _total: int, offset: int = offset) -> None:
+            if on_progress is not None:
+                on_progress(offset + done, grand_total)
+
+        result = save_box_batched(
+            box_id=box["box_id"],
+            location=box["location"],
+            items=box["items"],
+            on_progress=box_progress if on_progress is not None else None,
+        )
+        total_items += result["saved"]
+        done_before_this_box += result["saved"]
     return {"boxes": len(boxes), "items": total_items}
 
 

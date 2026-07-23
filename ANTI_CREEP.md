@@ -111,3 +111,9 @@ they pass the four-question test and change the mission sentence's own scope, no
 
 *(Add a dated one-line entry here whenever a feature idea is deliberately not built, so future
 sessions don't re-propose it without knowing it was already considered.)*
+
+- **2026-07-22: Dual UI version serving via ?ui=old query param.** Temporary development tool
+  only — allows comparing old and new frontends at the same backend URL during active
+  development. Will be removed once the new UI is finalized. Not exposed in the UI (no toggle
+  button), no documentation, purely a dev convenience. The moment the old version is no longer
+  useful, delete `frontend/dist-old/` and remove the dual-mount logic from `web_app.py`.

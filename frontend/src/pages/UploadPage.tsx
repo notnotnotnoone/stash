@@ -1,18 +1,24 @@
 import { useCallback, useState, type ChangeEvent, type FormEvent } from "react";
 
 import { copyText } from "@/lib/clipboard";
-import { fetchIngestionPrompt, uploadInbox } from "@/lib/api";
+import { fetchIngestionPrompt, saveItems, uploadInbox } from "@/lib/api";
 import "@/styles/upload.css";
 
 type UploadStatus = { kind: "idle" } | { kind: "saving" } | { kind: "done"; savedFiles: string[] } | { kind: "error"; message: string };
+type SaveStatus = { kind: "idle" } | { kind: "saving" } | { kind: "done"; count: number } | { kind: "error"; message: string };
 
 export function UploadPage() {
   const [boxId, setBoxId] = useState("");
+  const [location, setLocation] = useState("");
   const [locationFile, setLocationFile] = useState<File | null>(null);
   const [contentsFiles, setContentsFiles] = useState<File[]>([]);
   const [status, setStatus] = useState<UploadStatus>({ kind: "idle" });
   const [copyLabel, setCopyLabel] = useState("Copy ingestion prompt");
   const [copyError, setCopyError] = useState<string | null>(null);
+
+  const [savedFiles, setSavedFiles] = useState<string[]>([]);
+  const [itemsJson, setItemsJson] = useState("");
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>({ kind: "idle" });
 
   const MAX_CONTENTS_PHOTOS = 3;
 
@@ -46,7 +52,10 @@ export function UploadPage() {
 
       setStatus({ kind: "saving" });
       uploadInbox(trimmed, files)
-        .then((resp) => setStatus({ kind: "done", savedFiles: resp.saved_files }))
+        .then((resp) => {
+          setStatus({ kind: "done", savedFiles: resp.saved_files });
+          setSavedFiles(resp.saved_files);
+        })
         .catch((err: unknown) =>
           setStatus({ kind: "error", message: err instanceof Error ? err.message : "Upload failed." }),
         );
@@ -68,18 +77,60 @@ export function UploadPage() {
       });
   }, []);
 
+  const handleSaveItems = useCallback(
+    (e: FormEvent<HTMLFormElement>) => {
+      e.preventDefault();
+      const trimmedBoxId = boxId.trim();
+      const trimmedLocation = location.trim();
+      if (!trimmedBoxId || !trimmedLocation) {
+        setSaveStatus({ kind: "error", message: "Box ID and location are required." });
+        return;
+      }
+
+      let items: unknown;
+      try {
+        items = JSON.parse(itemsJson);
+      } catch {
+        setSaveStatus({ kind: "error", message: "That's not valid JSON — paste the items array the chatbot gave you." });
+        return;
+      }
+      if (!Array.isArray(items) || items.length === 0) {
+        setSaveStatus({ kind: "error", message: "Expected a non-empty JSON array of items." });
+        return;
+      }
+
+      const locationPhoto = savedFiles.find((f) => f.startsWith("location")) ?? null;
+      const contentsPhoto = savedFiles.find((f) => f.startsWith("contents")) ?? null;
+
+      setSaveStatus({ kind: "saving" });
+      saveItems(trimmedBoxId, trimmedLocation, items, locationPhoto, contentsPhoto)
+        .then((resp) => setSaveStatus({ kind: "done", count: resp.saved }))
+        .catch((err: unknown) =>
+          setSaveStatus({ kind: "error", message: err instanceof Error ? err.message : "Save failed." }),
+        );
+    },
+    [boxId, location, itemsJson, savedFiles],
+  );
+
   return (
     <div className="upload-page">
       <h1>Upload box photos</h1>
       <p className="upload-hint">
-        Drops photos straight into <code>inbox/&#123;BOX_ID&#125;/</code>. This page never analyzes them —
-        paste the ingestion prompt into Claude Desktop afterward to review and save the items.
+        Step 1: drop photos straight into <code>inbox/&#123;BOX_ID&#125;/</code>. Step 2: show them to any
+        vision-capable chatbot (Claude Desktop is the recommended one, but any chatbot that can look at
+        images works) and get back a list of items. Step 3: paste that list below to save it — no MCP or
+        special tool access needed on the chatbot's end.
       </p>
 
       <form onSubmit={handleSubmit} className="upload-form">
         <label className="upload-field">
           Box ID
           <input value={boxId} onChange={(e) => setBoxId(e.target.value)} placeholder="SHED-01" />
+        </label>
+
+        <label className="upload-field">
+          Location description
+          <input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="Shed, top shelf" />
         </label>
 
         <label className="upload-field">
@@ -108,13 +159,40 @@ export function UploadPage() {
 
       {status.kind === "done" && (
         <div className="upload-status upload-status-ok" role="status">
-          Saved: {status.savedFiles.join(", ")}. Now paste the ingestion prompt into Claude Desktop and show
-          it the photos.
+          Saved: {status.savedFiles.join(", ")}. Now paste the ingestion prompt into any vision-capable
+          chatbot (Claude Desktop recommended) and show it the photos.
         </div>
       )}
       {status.kind === "error" && (
         <div className="upload-status upload-status-error" role="alert">
           {status.message}
+        </div>
+      )}
+
+      <form onSubmit={handleSaveItems} className="upload-form upload-items-form">
+        <label className="upload-field">
+          Items JSON (paste the chatbot's output)
+          <textarea
+            value={itemsJson}
+            onChange={(e) => setItemsJson(e.target.value)}
+            placeholder='[{"name": "headlamp", "tags": [{"tag": "camping", "confidence": 0.95}], ...}]'
+            rows={8}
+          />
+        </label>
+
+        <button type="submit" disabled={saveStatus.kind === "saving"}>
+          {saveStatus.kind === "saving" ? "Saving…" : "Save items"}
+        </button>
+      </form>
+
+      {saveStatus.kind === "done" && (
+        <div className="upload-status upload-status-ok" role="status">
+          Saved {saveStatus.count} item{saveStatus.count === 1 ? "" : "s"} to {boxId}.
+        </div>
+      )}
+      {saveStatus.kind === "error" && (
+        <div className="upload-status upload-status-error" role="alert">
+          {saveStatus.message}
         </div>
       )}
     </div>

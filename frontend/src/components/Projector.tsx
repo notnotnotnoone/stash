@@ -24,7 +24,7 @@ import "@/styles/tokens.css"
 
 export interface ProjectorProps {
   items: ProjectorItem[]
-  /** Polled cold-start stage from GET /projection-status, via App.tsx — see
+  /** Polled cold-start status from GET /projection-status, via App.tsx — see
    *  emptyStateLabel for how it maps to the empty-state's loading text. */
   projectionStage: ProjectionStage
   /** null when no search is active. */
@@ -109,7 +109,7 @@ export function Projector({
     sceneRef.current?.refreshTheme()
   }, [theme])
 
-  const stageLabel = emptyStateLabel(projectionStage)
+  const loading = emptyStateLabel(projectionStage)
 
   return (
     <div style={{ position: "relative", width: "100%", height: "100%", background: "var(--bg)" }}>
@@ -125,8 +125,31 @@ export function Projector({
             pointerEvents: "none",
           }}
         >
-          {stageLabel ? (
-            <ThinkingRow label={stageLabel} />
+          {loading ? (
+            <div style={{ textAlign: "center", maxWidth: "400px", padding: "var(--gap-3)" }}>
+              <ThinkingRow label={loading.title || "Loading…"} />
+              <div
+                style={{
+                  marginTop: "var(--gap-2)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "var(--gap-1)",
+                }}
+              >
+                {loading.details.map((detail, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      color: "var(--txt-dim)",
+                      font: `var(--t-sm) var(--sans)`,
+                      lineHeight: "1.4",
+                    }}
+                  >
+                    {detail}
+                  </div>
+                ))}
+              </div>
+            </div>
           ) : (
             <span style={{ color: "var(--txt-dim)", font: `var(--t-base) var(--sans)` }}>
               No items yet

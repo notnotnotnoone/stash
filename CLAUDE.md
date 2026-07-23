@@ -1,5 +1,5 @@
 # Stash — instructions for Claude
-
+IF NOT HAVING A CONVERSATION\BACK AND FORTH WITH THE USER, USE THE /CAVEMAN SKILL. 
 ## Check ANTI_CREEP.md before proposing or building new scope
 
 `ANTI_CREEP.md` at the repo root is a hard boundary, not a suggestion — it exists because this
@@ -38,3 +38,4 @@ analogies instead of technical terms. If a technical term is unavoidable, define
 breath the first time it's used. This applies to explanations and discussion, not to the code
 itself or to technical docs like ARCHITECTURE.md, which should stay precise and technical for
 future engineers (including future Claude).
+    

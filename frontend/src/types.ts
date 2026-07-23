@@ -120,16 +120,38 @@ export interface ItemsResponse {
   projection: ProjectionMeta | null;
 }
 
-/** Mirrors web_app.py's STAGE_* constants — what GET /projection-status
- *  reports the warm-up/refit path is currently doing. "idle" means nothing
- *  has ever run in this process; "ready" is the terminal state once a fit
- *  completes (cache hits after that don't move the stage further). */
-export type ProjectionStage =
+export type ProjectionStageName =
   | "idle"
   | "reading_inventory"
   | "computing_layout"
   | "grouping_items"
   | "ready";
+
+export interface ProjectionCacheStatus {
+  has_cache: boolean;
+  is_ready: boolean;
+  cached_item_count?: number;
+  cached_fingerprint?: [number, number];
+  projection_method?: string;
+  projection_import_ms?: number | null;
+  projection_fit_ms?: number | null;
+  cluster_count?: number;
+}
+
+export interface ProjectionInventory {
+  item_count: number;
+  max_id: number;
+}
+
+export interface ProjectionStageStatus {
+  stage: ProjectionStageName;
+  current_inventory: ProjectionInventory;
+  cache: ProjectionCacheStatus;
+  stage_descriptions: Record<ProjectionStageName, string>;
+}
+
+/** Full response from GET /projection-status */
+export type ProjectionStage = ProjectionStageStatus;
 
 export interface AttemptEvent {
   type: "attempt";
@@ -176,9 +198,26 @@ export interface IngestUploadResponse {
   saved_files: string[];
 }
 
+export interface SaveItemsResponse {
+  saved: number;
+  box_id: string;
+}
+
 export type DemoDataset = "small" | "large" | "mega";
 
 export interface LoadDemoResponse {
   boxes: number;
   items: number;
+}
+
+/** Mirrors web_app.py's _load_demo_progress — what GET /dev/load-demo-status
+ *  reports while a POST /dev/load-demo is in flight. "clearing" is the brief
+ *  pre-embedding delete; "embedding" is the batched OpenAI calls, where
+ *  done/total actually move; "idle" is both the not-yet-started and the
+ *  just-finished state (done/total hold the last load's final counts either
+ *  way, so a page load between requests shows nothing stale-looking). */
+export interface LoadDemoStatus {
+  stage: "idle" | "clearing" | "embedding";
+  done: number;
+  total: number;
 }

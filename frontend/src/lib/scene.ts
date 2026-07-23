@@ -84,8 +84,24 @@ export const STRUCTURE_LINK_TOKEN = "--txt-bright"
 export const DIM_OPACITY = 0.15
 export const FULL_OPACITY = 1
 
-/** Half-width of the view volume the raw projection is fitted into. */
-export const VIEW_RADIUS = 10
+/** Half-width of the view volume the raw projection is fitted into.
+ *
+ *  6x a more "natural" choice (10) on purpose. Every distance in the map is
+ *  a straight linear function of this number — computeNormalization fits
+ *  the widest axis to exactly VIEW_RADIUS, so doubling it doubles every
+ *  pairwise distance, tight and loose alike, with zero change to their
+ *  *relative* proportions. That's the fix for a real problem this map hit
+ *  at its ~2,100-item stress-test scale: item spheres have a fixed physical
+ *  size (POINT_RADIUS), so the tightest naturally-occurring clusters ended
+ *  up crowded/occluding each other at any camera distance close enough to
+ *  read individual items. Multiplying the whole box by 6 gives every
+ *  cluster, tight or loose, six times the breathing room it originally had
+ *  — which fixes the tightest ones without needing declumpPoints (below) to
+ *  do it by clamping close pairs to one identical distance, which was the
+ *  first fix tried here and flattened real variation between similar and
+ *  less-similar items into a uniform floor. See MIN_ORB_DISTANCE for what
+ *  declumping is still for now that this carries the main load. */
+export const VIEW_RADIUS = 10 * 6
 
 /** The camera's vertical field of view, in degrees. Pulled out as a constant
  *  (rather than left as a literal in createScene's PerspectiveCamera call)
@@ -107,6 +123,38 @@ export const MIN_FIT_RADIUS = VIEW_RADIUS * 0.35
 /** Headroom past the fitted radius, so the farthest point (and the grid
  *  around it) isn't sitting exactly on the frustum edge. */
 export const FIT_PADDING = 1.3
+
+/** World-space radius of an item sphere. Small enough to render cheaply at
+ *  300 instances, large enough to hold a visible highlight/shadow once lit.
+ *  Deliberately *not* held to a constant screen size — see the points-mesh
+ *  comment below for why losing that constant-size behaviour is the point.
+ *  Pulled up here (rather than left with the rest of the WebGL constants
+ *  below) because MIN_ORB_DISTANCE, a pure/tested value, is defined in
+ *  proportion to it. */
+export const POINT_RADIUS = 0.16
+
+/** Minimum world-space gap enforced between any two item spheres after
+ *  layout (see declumpPoints below) — a safety net, not the main fix for
+ *  visual crowding. That job now belongs to VIEW_RADIUS above: multiplying
+ *  the whole map by 6 gives every cluster more room while preserving exactly
+ *  how much closer any one pair is to another. Clamping pairs to a shared
+ *  floor distance (this constant, tried first) does the opposite — every
+ *  pair below the floor gets flattened to one identical distance, erasing
+ *  the "these two are more similar than those two" signal a floor big enough
+ *  to fix real crowding on its own would need. Kept small and only as a
+ *  backstop for the case VIEW_RADIUS can't fix: two items landing at or near
+ *  the exact same point (a real near-duplicate pair, or literally identical
+ *  vectors), which stay just as coincident no matter how much the whole map
+ *  is scaled up. 3x POINT_RADIUS leaves a single sphere-radius of daylight —
+ *  enough that even a genuine duplicate pair doesn't render as one fused
+ *  blob, without clamping enough pairs to flatten real variation. */
+export const MIN_ORB_DISTANCE = POINT_RADIUS * 3
+
+/** Caps how far applyHorizontalStretch (below) can widen the X axis, even on
+ *  an ultra-wide monitor — past this point the distortion of relative
+ *  distances stops buying readability and just looks stretched for its own
+ *  sake. */
+export const MAX_HORIZONTAL_STRETCH = 1.6
 
 // ---------------------------------------------------------------------------
 // Pure logic
@@ -158,6 +206,109 @@ export function applyNormalization(
     number,
     number,
   ]
+}
+
+/** How much wider than tall the canvas is, clamped so it never shrinks
+ *  (a portrait/square canvas gets no stretch — there's no extra horizontal
+ *  space to fill) and never exceeds MAX_HORIZONTAL_STRETCH (an ultra-wide
+ *  monitor shouldn't distort the layout indefinitely). aspect = canvas
+ *  width / height, the same value fitCameraDistance already takes. */
+export function horizontalStretchFor(aspect: number): number {
+  return Math.min(Math.max(aspect, 1), MAX_HORIZONTAL_STRETCH)
+}
+
+/** Widens the X axis alone to make better use of a landscape canvas.
+ *
+ *  This is a deliberate, narrow departure from computeNormalization's
+ *  "uniform scale only" rule above. That rule protects something specific:
+ *  an item's relative *distance* to another, which is the whole reason the
+ *  map is worth looking at. This step answers to the *screen* instead of the
+ *  data — spreading the already-normalized cloud out to fill a wide
+ *  monitor's width — so it deliberately runs as a separate step afterward,
+ *  not folded into computeNormalization itself. That keeps
+ *  computeNormalization's guarantee (and its tests) intact: it's still true
+ *  for Y, Z, and for any distance that isn't purely along X.
+ */
+export function applyHorizontalStretch(
+  xyz: readonly [number, number, number],
+  stretch: number,
+): [number, number, number] {
+  return [xyz[0] * stretch, xyz[1], xyz[2]]
+}
+
+/** How many relaxation passes declumpPoints (below) runs before giving up.
+ *  Most calls converge in far fewer — a pass that moves nothing breaks out
+ *  early — this is a ceiling for the rare pathological case (many items
+ *  landing on nearly the same spot), not the typical cost.
+ *
+ *  Tuned empirically, not guessed: at the architecture's stated 100-300 item
+ *  target this converges in well under a millisecond regardless of the
+ *  number chosen here, but a first pass at this used 8 and left real,
+ *  visible overlaps (spheres tens of a unit deep into each other) even at
+ *  that scale, let alone the ~2,100-item stress dataset used to load-test
+ *  the projector — the single biggest local clump there still had spheres
+ *  overlapping by more than a third of their radius after 8 passes. 60
+ *  passes clears every genuine overlap at that stress-test scale (checked
+ *  directly against its real projected positions — every pair still flagged
+ *  "too close" past that point is within 1e-13 of minDist, i.e. floating-
+ *  point noise at the boundary, not a visible gap). */
+const DECLUMP_ITERATIONS = 60
+
+/** Push apart any two points closer than `minDist`, so a locally dense
+ *  pocket of the projection doesn't render as one fused blob of overlapping
+ *  spheres.
+ *
+ *  Runs on final screen-space positions, after normalization and stretching
+ *  — it only ever nudges a too-close pair apart by the minimum needed to
+ *  clear minDist, along the line between them, and never touches a pair
+ *  that's already far enough. That keeps it a decluttering pass rather than
+ *  a second layout algorithm: the overall shape and relative arrangement of
+ *  the cloud survive, just without any two spheres sitting inside each
+ *  other.
+ *
+ *  O(n^2) per pass, run for a fixed small number of passes rather than to
+ *  convergence — at the ~300-item scale this view targets that's cheap, and
+ *  a hard iteration cap means a pathological all-at-one-point inventory
+ *  degrades to "still a little close" rather than hanging.
+ */
+export function declumpPoints(
+  points: readonly (readonly [number, number, number])[],
+  minDist: number,
+  iterations: number = DECLUMP_ITERATIONS,
+): [number, number, number][] {
+  const pts = points.map((p) => [...p] as [number, number, number])
+  const minDistSq = minDist * minDist
+
+  for (let pass = 0; pass < iterations; pass++) {
+    let movedAny = false
+    for (let i = 0; i < pts.length; i++) {
+      for (let j = i + 1; j < pts.length; j++) {
+        const dx = pts[j][0] - pts[i][0]
+        const dy = pts[j][1] - pts[i][1]
+        const dz = pts[j][2] - pts[i][2]
+        const distSq = dx * dx + dy * dy + dz * dz
+        if (distSq >= minDistSq) continue
+
+        const dist = Math.sqrt(distSq)
+        // Coincident (or near-coincident) points have no real direction to
+        // push apart along — fall back to a fixed direction offset by the
+        // pair's indices, so three or more coincident points don't all get
+        // shoved the same way and land right back on top of each other.
+        const [nx, ny, nz] =
+          dist > 1e-6 ? [dx / dist, dy / dist, dz / dist] : [Math.cos(i - j), Math.sin(i - j), 0]
+        const push = (minDist - dist) / 2
+        pts[i][0] -= nx * push
+        pts[i][1] -= ny * push
+        pts[i][2] -= nz * push
+        pts[j][0] += nx * push
+        pts[j][1] += ny * push
+        pts[j][2] += nz * push
+        movedAny = true
+      }
+    }
+    if (!movedAny) break
+  }
+  return pts
 }
 
 /** Every distinct box, sorted — so a box's colour depends on the inventory,
@@ -368,6 +519,11 @@ export interface SceneHandle {
     activeTag: string | null,
     searchActive: boolean,
     matchedIds: readonly number[],
+    /** Overrides MIN_ORB_DISTANCE for this call. Exists for the `?tune=1`
+     *  spacing-calibration page (see TunePage.tsx) to live-preview a
+     *  different minimum gap against real data without touching the
+     *  constant every other caller relies on. */
+    minOrbDistance?: number,
   ): void
   setQuery(queryXyz: readonly [number, number, number] | null, neighbourIds: readonly number[]): void
   /** Re-reads every colour token from tokens.css and reapplies it to the
@@ -381,16 +537,17 @@ export interface SceneHandle {
   dispose(): void
 }
 
-/** World-space radius of an item sphere. Small enough to render cheaply at
- *  300 instances, large enough to hold a visible highlight/shadow once lit.
- *  Deliberately *not* held to a constant screen size — see the points-mesh
- *  comment below for why losing that constant-size behaviour is the point. */
-const POINT_RADIUS = 0.16
-// Low segment counts: at ~0.16 world units a sphere renders a handful of
-// pixels, so paying for a smooth 32x16 mesh per instance buys nothing visible
-// and only costs fill rate once the inventory grows toward 300 items.
-const SPHERE_WIDTH_SEGMENTS = 10
-const SPHERE_HEIGHT_SEGMENTS = 8
+// Originally 10x8: at ~0.16 world units a sphere renders a handful of pixels
+// *when the camera is fitted to the whole inventory* — but that assumption
+// doesn't hold once someone orbits/zooms in close to inspect a dense pocket
+// (routine at this dataset's ~2,100-item stress-test scale), where each
+// sphere covers a real chunk of the screen. At that range 10x8's facets are
+// visible as a jagged silhouette, and two merely-occluding (non-intersecting)
+// spheres produce a seam that reads as if they're cutting into each other.
+// 20x14 keeps the per-instance cost small (still nowhere near a smooth
+// 32x16) while giving close-up silhouettes a genuinely round edge.
+const SPHERE_WIDTH_SEGMENTS = 20
+const SPHERE_HEIGHT_SEGMENTS = 14
 const MARKER_RADIUS = 0.55
 const NEIGHBOUR_LINE_OPACITY = 0.35
 /** Ambient structural links (the MST over projected space) sit well below
@@ -643,6 +800,11 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   // --- state ----------------------------------------------------------------
   let current: readonly ProjectorItem[] = []
   let norm: Normalization = { center: [0, 0, 0], scale: 1 }
+  // Recomputed in setItems from the canvas's aspect at that moment (see
+  // horizontalStretchFor) — kept here so positionMarker/rebuildLines can
+  // place the query point through the same transform the items use, without
+  // recomputing it themselves.
+  let horizontalStretch = 1
   let placed: [number, number, number][] = []
   let queryXyz: readonly [number, number, number] | null = null
   let neighbourIds: readonly number[] = []
@@ -655,6 +817,7 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   let lastActiveTag: string | null = null
   let lastSearchActive = false
   let lastMatchedIds: readonly number[] = []
+  let lastMinOrbDistance = MIN_ORB_DISTANCE
 
   const raycaster = new THREE.Raycaster()
   const pointer = new THREE.Vector2()
@@ -667,7 +830,7 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
       lines.visible = false
       return
     }
-    const origin = applyNormalization(queryXyz, norm)
+    const origin = applyHorizontalStretch(applyNormalization(queryXyz, norm), horizontalStretch)
     const wanted = new Set(neighbourIds)
     const verts: number[] = []
     current.forEach((item, i) => {
@@ -711,7 +874,7 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
       cameraTarget = null
       return
     }
-    const [x, y, z] = applyNormalization(queryXyz, norm)
+    const [x, y, z] = applyHorizontalStretch(applyNormalization(queryXyz, norm), horizontalStretch)
     marker.position.set(x, y, z)
     marker.visible = true
 
@@ -730,12 +893,14 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
     activeTag: string | null,
     searchActive: boolean,
     matchedIds: readonly number[],
+    minOrbDistance: number = MIN_ORB_DISTANCE,
   ) {
     current = items
     lastColorMode = colorMode
     lastActiveTag = activeTag
     lastSearchActive = searchActive
     lastMatchedIds = matchedIds
+    lastMinOrbDistance = minOrbDistance
     // Re-read every time: the theme can flip between calls, and tokens.css
     // defines a light world as well as a dark one.
     const themeStyles = getComputedStyle(canvas)
@@ -748,7 +913,15 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
     rebuildGrid(themeStyles)
 
     norm = computeNormalization(items.map((i) => i.xyz))
-    placed = items.map((i) => applyNormalization(i.xyz, norm))
+    // Aspect at this moment — see horizontalStretchFor. Not re-derived on a
+    // bare window resize (only here, on the next data change or theme
+    // refresh), matching refitCamera below, which also only reacts to a
+    // changed dataset rather than every resize.
+    horizontalStretch = horizontalStretchFor(camera.aspect)
+    placed = declumpPoints(
+      items.map((i) => applyHorizontalStretch(applyNormalization(i.xyz, norm), horizontalStretch)),
+      minOrbDistance,
+    )
     refitCamera()
 
     // InstancedMesh's instance count is fixed at construction, so a change in
@@ -850,7 +1023,7 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
    *  background, grid, palette, and query marker/lines pick up whatever
    *  `data-theme` now resolves to. */
   function refreshTheme() {
-    setItems(current, lastColorMode, lastActiveTag, lastSearchActive, lastMatchedIds)
+    setItems(current, lastColorMode, lastActiveTag, lastSearchActive, lastMatchedIds, lastMinOrbDistance)
   }
 
   // --- picking --------------------------------------------------------------

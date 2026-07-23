@@ -5,15 +5,19 @@ import {
   CAMERA_FOV_DEGREES,
   DIM_OPACITY,
   FULL_OPACITY,
+  MAX_HORIZONTAL_STRETCH,
   MIN_FIT_RADIUS,
   UNCLUSTERED_TOKEN,
   VIEW_RADIUS,
+  applyHorizontalStretch,
   applyNormalization,
   boxIdsOf,
   clusterColorToken,
   colorTokenFor,
   computeNormalization,
+  declumpPoints,
   fitCameraDistance,
+  horizontalStretchFor,
   hoverLabel,
   isMatched,
   itemHasTag,
@@ -106,6 +110,79 @@ describe("applyNormalization", () => {
     ])
     const far = applyNormalization([100, 0, 0], norm)
     expect(far[0]).toBeGreaterThan(VIEW_RADIUS)
+  })
+})
+
+describe("horizontalStretchFor", () => {
+  it("applies no stretch on a square canvas", () => {
+    expect(horizontalStretchFor(1)).toBe(1)
+  })
+
+  it("applies no stretch (never shrinks) on a portrait canvas", () => {
+    expect(horizontalStretchFor(0.5)).toBe(1)
+  })
+
+  it("passes an in-range landscape aspect straight through", () => {
+    expect(horizontalStretchFor(1.3)).toBeCloseTo(1.3)
+  })
+
+  it("caps the stretch at MAX_HORIZONTAL_STRETCH on an ultra-wide canvas", () => {
+    expect(horizontalStretchFor(3)).toBe(MAX_HORIZONTAL_STRETCH)
+  })
+})
+
+describe("applyHorizontalStretch", () => {
+  it("scales only X, leaving Y and Z untouched", () => {
+    expect(applyHorizontalStretch([2, 3, 4], 1.5)).toEqual([3, 3, 4])
+  })
+
+  it("is a no-op at stretch 1", () => {
+    expect(applyHorizontalStretch([2, 3, 4], 1)).toEqual([2, 3, 4])
+  })
+})
+
+describe("declumpPoints", () => {
+  it("leaves points that are already far enough apart untouched", () => {
+    const points: [number, number, number][] = [
+      [0, 0, 0],
+      [5, 0, 0],
+    ]
+    expect(declumpPoints(points, 1)).toEqual(points)
+  })
+
+  it("pushes two overlapping points apart to exactly minDist", () => {
+    const points: [number, number, number][] = [
+      [-0.05, 0, 0],
+      [0.05, 0, 0],
+    ]
+    const [a, b] = declumpPoints(points, 1)
+    const dist = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+    expect(dist).toBeCloseTo(1)
+    // Symmetric input pushes symmetrically outward, not just one point.
+    expect(a[0]).toBeCloseTo(-0.5)
+    expect(b[0]).toBeCloseTo(0.5)
+  })
+
+  it("separates two exactly coincident points instead of leaving them stacked", () => {
+    const points: [number, number, number][] = [
+      [1, 1, 1],
+      [1, 1, 1],
+    ]
+    const [a, b] = declumpPoints(points, 1)
+    const dist = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+    expect(dist).toBeCloseTo(1)
+    expect(a.every(Number.isFinite)).toBe(true)
+    expect(b.every(Number.isFinite)).toBe(true)
+  })
+
+  it("doesn't move a far-off third point when separating a close pair", () => {
+    const points: [number, number, number][] = [
+      [0, 0, 0],
+      [0.01, 0, 0],
+      [100, 100, 100],
+    ]
+    const [, , far] = declumpPoints(points, 1)
+    expect(far).toEqual([100, 100, 100])
   })
 })
 
@@ -321,22 +398,29 @@ describe("fitCameraDistance", () => {
     expect(deepOnly).toBeCloseTo(empty)
   })
 
+  // Every point extent below is offset above MIN_FIT_RADIUS rather than a
+  // bare literal like `9` — VIEW_RADIUS (and so MIN_FIT_RADIUS, a fixed
+  // fraction of it) is tuned for the app's actual data, not for these tests,
+  // and a bare small literal silently stops testing anything real once it
+  // falls under whatever the floor happens to be: fitCameraDistance clamps
+  // it to MIN_FIT_RADIUS before any of the behaviour under test ever runs.
+
   it("grows with the farthest point's Y extent from the origin", () => {
-    const near = fitCameraDistance([[0, 5, 0]], 1)
-    const far = fitCameraDistance([[0, 9, 0]], 1)
+    const near = fitCameraDistance([[0, MIN_FIT_RADIUS + 5, 0]], 1)
+    const far = fitCameraDistance([[0, MIN_FIT_RADIUS + 9, 0]], 1)
     expect(far).toBeGreaterThan(near)
   })
 
   it("uses whichever point has the largest extent on an axis, not the last in the array", () => {
     const withFar = fitCameraDistance(
       [
-        [0, 1, 0],
-        [0, 9, 0],
-        [0, 2, 0],
+        [0, MIN_FIT_RADIUS + 1, 0],
+        [0, MIN_FIT_RADIUS + 9, 0],
+        [0, MIN_FIT_RADIUS + 2, 0],
       ],
       1,
     )
-    const farAlone = fitCameraDistance([[0, 9, 0]], 1)
+    const farAlone = fitCameraDistance([[0, MIN_FIT_RADIUS + 9, 0]], 1)
     expect(withFar).toBeCloseTo(farAlone)
   })
 
@@ -345,39 +429,39 @@ describe("fitCameraDistance", () => {
     // satisfy both, not just whichever came from the single farthest point.
     const combined = fitCameraDistance(
       [
-        [9, 0, 0],
-        [0, 9, 0],
+        [MIN_FIT_RADIUS + 9, 0, 0],
+        [0, MIN_FIT_RADIUS + 9, 0],
       ],
       1,
     )
-    const xOnly = fitCameraDistance([[9, 0, 0]], 1)
-    const yOnly = fitCameraDistance([[0, 9, 0]], 1)
+    const xOnly = fitCameraDistance([[MIN_FIT_RADIUS + 9, 0, 0]], 1)
+    const yOnly = fitCameraDistance([[0, MIN_FIT_RADIUS + 9, 0]], 1)
     expect(combined).toBeCloseTo(Math.max(xOnly, yOnly))
   })
 
   it("scales linearly with padding", () => {
-    const base = fitCameraDistance([[0, 9, 0]], 1, CAMERA_FOV_DEGREES, 1)
-    const padded = fitCameraDistance([[0, 9, 0]], 1, CAMERA_FOV_DEGREES, 2)
+    const base = fitCameraDistance([[0, MIN_FIT_RADIUS + 9, 0]], 1, CAMERA_FOV_DEGREES, 1)
+    const padded = fitCameraDistance([[0, MIN_FIT_RADIUS + 9, 0]], 1, CAMERA_FOV_DEGREES, 2)
     expect(padded).toBeCloseTo(base * 2)
   })
 
   it("needs less distance for the same X extent on a wider (landscape) canvas", () => {
     // More horizontal FOV at a given distance means the same X spread fits
     // closer up — the whole point of accounting for aspect at all.
-    const square = fitCameraDistance([[9, 0, 0]], 1)
-    const landscape = fitCameraDistance([[9, 0, 0]], 2)
+    const square = fitCameraDistance([[MIN_FIT_RADIUS + 9, 0, 0]], 1)
+    const landscape = fitCameraDistance([[MIN_FIT_RADIUS + 9, 0, 0]], 2)
     expect(landscape).toBeLessThan(square)
   })
 
   it("needs more distance for the same X extent on a narrower (portrait) canvas", () => {
-    const square = fitCameraDistance([[9, 0, 0]], 1)
-    const portrait = fitCameraDistance([[9, 0, 0]], 0.5)
+    const square = fitCameraDistance([[MIN_FIT_RADIUS + 9, 0, 0]], 1)
+    const portrait = fitCameraDistance([[MIN_FIT_RADIUS + 9, 0, 0]], 0.5)
     expect(portrait).toBeGreaterThan(square)
   })
 
   it("Y-axis framing is unaffected by aspect — only X trades off against canvas width", () => {
-    const square = fitCameraDistance([[0, 9, 0]], 1)
-    const landscape = fitCameraDistance([[0, 9, 0]], 2)
+    const square = fitCameraDistance([[0, MIN_FIT_RADIUS + 9, 0]], 1)
+    const landscape = fitCameraDistance([[0, MIN_FIT_RADIUS + 9, 0]], 2)
     expect(landscape).toBeCloseTo(square)
   })
 })

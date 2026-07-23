@@ -15,8 +15,11 @@ import type {
   IngestUploadResponse,
   ItemsResponse,
   LoadDemoResponse,
+  LoadDemoStatus,
   ProjectionStage,
   DemoDataset,
+  SaveItemsResponse,
+  ProjectionStageName,
 } from "@/types";
 
 /** fetch() itself throws a bare `TypeError: Failed to fetch` (Chrome) /
@@ -68,8 +71,7 @@ export async function fetchItems(): Promise<ItemsResponse> {
 }
 
 export async function fetchProjectionStatus(): Promise<ProjectionStage> {
-  const { stage } = await requestJson<{ stage: ProjectionStage }>("/projection-status");
-  return stage;
+  return requestJson<ProjectionStage>("/projection-status");
 }
 
 export async function uploadInbox(
@@ -82,6 +84,26 @@ export async function uploadInbox(
     form.append(field, file);
   }
   return requestJson<IngestUploadResponse>("/ingest-upload", { method: "POST", body: form });
+}
+
+export async function saveItems(
+  boxId: string,
+  location: string,
+  items: unknown[],
+  locationPhoto: string | null,
+  contentsPhoto: string | null,
+): Promise<SaveItemsResponse> {
+  return requestJson<SaveItemsResponse>("/save-items", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      box_id: boxId,
+      location,
+      items,
+      location_photo: locationPhoto,
+      contents_photo: contentsPhoto,
+    }),
+  });
 }
 
 export async function fetchIngestionPrompt(): Promise<string> {
@@ -98,6 +120,10 @@ export async function loadDemo(dataset: DemoDataset, confirm: boolean): Promise<
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ dataset, confirm }),
   });
+}
+
+export async function fetchLoadDemoStatus(): Promise<LoadDemoStatus> {
+  return requestJson<LoadDemoStatus>("/dev/load-demo-status");
 }
 
 /** SSE frames are separated by a blank line; each is `data: <json>`. A

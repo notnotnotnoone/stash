@@ -17,6 +17,10 @@ openai_api_key: sk-...
 flexrouter_config: C:/projects/router/flexrouter.yaml
 ```
 
+Registering the MCP server below is optional — ingestion (see below) now goes through the web
+upload page instead, so it works with any vision-capable chatbot, not just Claude Desktop. Skip
+this step unless you specifically want `save_box`/`get_box` available as Claude Desktop tools.
+
 Register the MCP server in Claude Desktop (`claude_desktop_config.json`):
 
 ```json
@@ -32,23 +36,21 @@ Register the MCP server in Claude Desktop (`claude_desktop_config.json`):
 
 ## Ingestion
 
-To catalog a box:
+To catalog a box, open `http://localhost:8000/?upload=1` (once the app is running):
 
-1. Drop photos into `C:\projects\boxes\inbox\{BOX_ID}\`:
-   - `location.jpg` — box in its spot
-   - `contents.jpg` — box contents (add `_1`, `_2` suffixes for multiple shots)
-2. Open Claude Desktop
-3. Paste the contents of `INGESTION_PROMPT.md` into the system prompt field
-4. Start a new conversation — Claude will ask which box to inventory
-5. Show it the photos; review the item list; confirm to save
+1. Enter the box ID and location, and drop in the location/contents photos, then click Upload —
+   this writes the photos into `inbox/{BOX_ID}/` with the naming convention
+   `INGESTION_PROMPT.md` expects.
+2. Click "Copy ingestion prompt" and paste it into any chatbot that can look at photos, then
+   show it the same photos. Claude Desktop is the recommended one, but this doesn't require it
+   or any special tool access — plain ChatGPT, Gemini, etc. all work the same way.
+3. Review the item list the chatbot proposes; once it looks right, ask it for the final JSON
+   block.
+4. Paste that JSON into the "Items JSON" box on the same upload page and click Save — this
+   writes straight to `stash.db`, no MCP tool call involved.
 
-### Faster path (optional)
-
-Instead of step 1, you can open `http://localhost:8000/?upload=1` (once the app is running),
-enter the box ID, drop in the location/contents photos, and click Upload — it writes the same
-files into `inbox/{BOX_ID}/` with the same naming convention. Use its "Copy ingestion prompt"
-button to grab the text for step 3. This page never calls Claude or touches `stash.db` — it's
-only a faster way to do steps 1 and the copy in step 3; steps 2, 4, and 5 are unchanged.
+The upload page never calls an AI itself — steps 2 and 3 (the actual vision analysis) always
+happen in your chatbot of choice; the page only handles the file drop and the final save.
 
 ## Query
 

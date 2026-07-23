@@ -16,6 +16,7 @@ turns ride along unchanged (see the candidate re-injection rule in
 
 import json
 import logging
+import shutil
 import struct
 import threading
 import time
@@ -25,8 +26,8 @@ from typing import Literal
 
 import numpy as np
 import tiktoken
-from fastapi import FastAPI, File, Form, UploadFile
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi import FastAPI, File, Form, UploadFile, Query
+from fastapi.responses import JSONResponse, Response, StreamingResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -54,6 +55,9 @@ app = FastAPI(title="Stash")
 
 BASE_DIR = Path(__file__).parent
 INBOX_DIR = BASE_DIR / "inbox"
+PHOTOS_DIR = BASE_DIR / "photos"
+DIST = BASE_DIR / "frontend" / "dist"
+DIST_OLD = BASE_DIR / "frontend" / "dist-old"
 
 TOKEN_BUDGET = 4000
 FALLBACK_TOKEN_BUDGET = TOKEN_BUDGET  # the old fixed size — used as the safe second attempt
@@ -132,10 +136,26 @@ SYSTEM_PROMPT = (
     "described is probably not theirs. When this kind of reasoning drives your answer, say so "
     "briefly.\n"
     "\n"
-    "Keep your answer's length matched to the question: a yes/no or single-item question gets "
-    "a sentence or two, not a paragraph. Only write more when you're genuinely listing multiple "
-    "items or comparing several — and even then, stay to the point. When you name a match, give "
-    "the box ID and location.\n"
+    "When you name a match, give the box ID and location.\n"
+    "\n"
+    "Write like you're talking to the person, not filing a report: plain sentences, no markdown "
+    "headers, no bold text, no nested bullet sections grouped by category. If you're listing "
+    "several items, a simple line per item (name, box ID, location) is fine — but skip the "
+    "asterisks, bold labels, and section titles. Read like a helpful person texting back an "
+    "answer, not a formatted document.\n"
+    "\n"
+    "Favor fuller, multi-paragraph answers — even a yes/no question is usually worth expanding "
+    "on, not just confirmed. Use the extra room to explain your reasoning, mention nearby or "
+    "related items the user might also want to know about, or flag anything uncertain. For "
+    "example, instead of 'Yes, it's in GARAGE-04,' write something like: 'Yes — your jack o "
+    "lantern is in GARAGE-04, section 20. While I was looking I also noticed a glow stick party "
+    "pack in GARAGE-01 and an inflatable yard ghost in GARAGE-03, in case those are part of the "
+    "same Halloween haul.' Or for a missing-item question, instead of 'No candy bowls found,' "
+    "write something like: 'I don't see a candy bowl anywhere in the listed boxes. You do have a "
+    "plastic pumpkin candy bucket in SHED-02 and a couple of trick-or-treat bags in "
+    "STORAGEUNIT-08 and BASEMENT-05, so if any of those could stand in for a bowl, that's where "
+    "they'd be.' Keep expanding this way whenever there's real, grounded detail to add — just "
+    "don't pad with filler or repeat yourself.\n"
 )
 
 MATCHED_ITEMS_RESPONSE_FORMAT = {
@@ -591,6 +611,12 @@ _DEMO_DATASETS = {
     "mega": demo_seed_mega.BOXES,
 }
 
+# Polled by the Dev tools page while /dev/load-demo is in flight (the POST itself
+# gives no feedback until it fully completes, which is minutes for mega). "stage"
+# distinguishes the pre-embedding delete from actually embedding, since done=0
+# during both. Reset at the start of every /dev/load-demo call.
+_load_demo_progress = {"stage": "idle", "done": 0, "total": 0}
+
 
 @app.get("/projection-status")
 def projection_status() -> JSONResponse:
@@ -600,7 +626,37 @@ def projection_status() -> JSONResponse:
     this is "is it still working, roughly what's it doing," not incremental
     data — a ~1s poll is the right weight for that.
     """
-    return JSONResponse({"stage": _projection_stage})
+    item_count, max_id = _db_fingerprint()
+
+    cache_state = {
+        "has_cache": _projection_cache is not None,
+        "is_ready": _projection_stage == STAGE_READY,
+    }
+    if _projection_cache:
+        cache_state.update({
+            "cached_item_count": _projection_cache["meta"]["n_items"],
+            "cached_fingerprint": _projection_cache["fingerprint"],
+            "projection_method": _projection_cache["meta"].get("method", "unknown"),
+            "projection_import_ms": _projection_cache["meta"].get("import_ms"),
+            "projection_fit_ms": _projection_cache["meta"].get("fit_ms"),
+            "cluster_count": len(set(_projection_cache.get("clusters", []))),
+        })
+
+    return JSONResponse({
+        "stage": _projection_stage,
+        "current_inventory": {
+            "item_count": item_count,
+            "max_id": max_id,
+        },
+        "cache": cache_state,
+        "stage_descriptions": {
+            "idle": "No projection activity",
+            "reading_inventory": "Fetching items from database",
+            "computing_layout": "Computing 3D positions (UMAP fit + import)",
+            "grouping_items": "Clustering items into groups",
+            "ready": "Projection ready for queries",
+        },
+    })
 
 
 @app.post("/ingest-upload")
@@ -647,6 +703,59 @@ async def ingest_upload(
     return JSONResponse({"box_id": box_id, "saved_files": saved_files})
 
 
+class SaveItemsRequest(BaseModel):
+    box_id: str
+    location: str
+    items: list[dict]
+    location_photo: str | None = None
+    contents_photo: str | None = None
+
+
+@app.post("/save-items")
+def save_items(body: SaveItemsRequest) -> JSONResponse:
+    """Saves an item list pasted back from any vision-capable chatbot — not
+    just Claude Desktop, and without needing MCP tool access. Moves the
+    already-uploaded inbox photos into photos/ the same way mcp_server.py's
+    save_box tool does, then writes to the DB directly."""
+    box_id = body.box_id.strip()
+    if not box_id:
+        return JSONResponse({"detail": "box_id is required"}, status_code=400)
+    if "/" in box_id or "\\" in box_id or ".." in box_id:
+        return JSONResponse({"detail": "box_id contains invalid characters"}, status_code=400)
+    if not body.items:
+        return JSONResponse({"detail": "items is required"}, status_code=400)
+
+    resolved_location_photo: str | None = None
+    resolved_contents_photo: str | None = None
+
+    if body.location_photo:
+        src = INBOX_DIR / box_id / body.location_photo
+        if src.exists():
+            dest = PHOTOS_DIR / f"{box_id}_location{src.suffix}"
+            shutil.move(str(src), str(dest))
+            resolved_location_photo = str(dest)
+
+    if body.contents_photo:
+        src = INBOX_DIR / box_id / body.contents_photo
+        if src.exists():
+            dest = PHOTOS_DIR / f"{box_id}_contents{src.suffix}"
+            shutil.move(str(src), str(dest))
+            resolved_contents_photo = str(dest)
+
+    try:
+        result = stash.db.save_box(
+            box_id,
+            body.location,
+            body.items,
+            location_photo=resolved_location_photo,
+            contents_photo=resolved_contents_photo,
+        )
+    except (ValueError, KeyError) as e:
+        return JSONResponse({"detail": str(e)}, status_code=400)
+
+    return JSONResponse(result)
+
+
 @app.get("/ingestion-prompt")
 def ingestion_prompt() -> Response:
     """Serves INGESTION_PROMPT.md's fenced prompt block as plain text, so the
@@ -668,6 +777,8 @@ def dev_load_demo(body: LoadDemoRequest) -> JSONResponse:
     sends that after the user types DELETE (see ANTI_CREEP.md Part B
     guardrails). Never reachable from the normal query UI; the frontend gates
     this whole feature behind ?dev=1."""
+    global _load_demo_progress
+
     current = stash.db.counts()
     if current["boxes"] > 0 and not body.confirm:
         return JSONResponse(
@@ -679,9 +790,31 @@ def dev_load_demo(body: LoadDemoRequest) -> JSONResponse:
             status_code=409,
         )
 
+    dataset = _DEMO_DATASETS[body.dataset]
+    grand_total = sum(len(box["items"]) for box in dataset)
+    _load_demo_progress = {"stage": "clearing", "done": 0, "total": grand_total}
+
     stash.db.clear_all()
-    result = stash.db.seed_boxes(_DEMO_DATASETS[body.dataset])
+
+    _load_demo_progress["stage"] = "embedding"
+
+    def on_progress(done: int, total: int) -> None:
+        _load_demo_progress["done"] = done
+        _load_demo_progress["total"] = total
+
+    try:
+        result = stash.db.seed_boxes_batched(dataset, on_progress=on_progress)
+    finally:
+        _load_demo_progress["stage"] = "idle"
     return JSONResponse(result)
+
+
+@app.get("/dev/load-demo-status")
+def dev_load_demo_status() -> JSONResponse:
+    """Lightweight polling target for the Dev tools page while /dev/load-demo is
+    in flight — same shape of fix as GET /projection-status for the main page's
+    cold-start indicator (see docs/superpowers/specs/2026-07-18-reduce-cold-start-warmup-design.md)."""
+    return JSONResponse(_load_demo_progress)
 
 
 @app.get("/items")
@@ -1044,14 +1177,26 @@ async def chat(body: ChatRequest) -> StreamingResponse:
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
-# The built frontend, mounted last. Starlette matches routes in registration order, so a
+# Serve the built frontend, mounted last. Starlette matches routes in registration order, so a
 # catch-all mount at "/" registered before /chat, /items, /photos, /static would swallow
 # every one of them and the API would start returning the SPA's index.html instead of JSON
 # (see test_static_mount_does_not_shadow_api_routes). Guarded on .exists() so the backend
 # still boots — API-only — before a first `npm run build`.
-DIST = BASE_DIR / "frontend" / "dist"
+#
+# The frontend can be switched between new (default) and old (?ui=old) for comparison during development.
+@app.get("/")
+def serve_index(ui: str = Query("new")) -> FileResponse:
+    dist = DIST_OLD if ui == "old" else DIST
+    index_path = dist / "index.html"
+    if index_path.exists():
+        return FileResponse(index_path)
+    # Fallback if neither exists
+    return FileResponse(DIST / "index.html") if DIST.exists() else JSONResponse({"error": "frontend not built"}, status_code=500)
+
 if DIST.exists():
     app.mount("/", StaticFiles(directory=DIST, html=True), name="frontend")
+if DIST_OLD.exists():
+    app.mount("/", StaticFiles(directory=DIST_OLD, html=True), name="frontend-old")
 
 
 if __name__ == "__main__":

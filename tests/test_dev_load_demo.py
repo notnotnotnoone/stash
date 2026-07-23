@@ -3,8 +3,11 @@
 Uses a real temp sqlite db (monkeypatched stash.db.DB_PATH), same pattern as
 tests/test_db.py, since this endpoint's whole job is counting/clearing/
 reseeding real rows -- the heavily-mocked `client` fixture in
-tests/test_web_app.py would defeat the point. stash.db.embed is patched so no
-real OpenAI calls happen.
+tests/test_web_app.py would defeat the point. The endpoint calls
+seed_boxes_batched (not seed_boxes), so both stash.db.embed and
+stash.db.embed_batch are patched -- embed_batch opens its own OpenAI client
+directly and never calls embed(), so patching only embed here would silently
+let batched calls through to the real API.
 """
 
 from pathlib import Path
@@ -16,6 +19,12 @@ from fastapi.testclient import TestClient
 FAKE_VECTOR = [0.0] * 1536
 
 
+def _fake_embed_batch(texts, on_progress=None):
+    if on_progress is not None:
+        on_progress(len(texts), len(texts))
+    return [FAKE_VECTOR] * len(texts)
+
+
 @pytest.fixture()
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import stash.db as db_module
@@ -23,7 +32,10 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(db_module, "DB_PATH", tmp_path / "stash_test.db")
     monkeypatch.setattr(web_app, "INBOX_DIR", tmp_path / "inbox")
-    with patch("stash.db.embed", return_value=FAKE_VECTOR):
+    with (
+        patch("stash.db.embed", return_value=FAKE_VECTOR),
+        patch("stash.db.embed_batch", side_effect=_fake_embed_batch),
+    ):
         with TestClient(web_app.app) as c:
             yield c
 
@@ -62,3 +74,13 @@ def test_load_demo_rejects_unknown_dataset(client: TestClient) -> None:
     # FastAPI's Literal-typed Pydantic field rejects unknown values with 422
     # before the handler body runs, not a hand-written 400.
     assert resp.status_code == 422
+
+
+def test_load_demo_status_reflects_completed_load(client: TestClient) -> None:
+    load_resp = client.post("/dev/load-demo", json={"dataset": "small", "confirm": False})
+    items_loaded = load_resp.json()["items"]
+
+    status = client.get("/dev/load-demo-status").json()
+    assert status["stage"] == "idle"
+    assert status["done"] == items_loaded
+    assert status["total"] == items_loaded
