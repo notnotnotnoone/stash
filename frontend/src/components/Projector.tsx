@@ -17,6 +17,7 @@ import {
   type ProjectorItem,
   type SceneHandle,
 } from "@/lib/scene"
+import type { Theme } from "@/lib/theme"
 import type { ProjectionStage } from "@/types"
 // Imported here so the projector is self-sufficient: every colour it draws
 // comes from this file, and nothing else in the app imports it yet.
@@ -42,7 +43,7 @@ export interface ProjectorProps {
    *  so the effect below has something to depend on. The scene's own colours
    *  come from tokens.css via `data-theme` on <html>, which this prop
    *  mirrors; see the effect for why that mirroring has to exist at all. */
-  theme: "light" | "dark"
+  theme: Theme
   onSelectItem: (item: ProjectorItem | null) => void
 }
 

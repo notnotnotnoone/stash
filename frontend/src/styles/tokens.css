@@ -183,3 +183,77 @@
     0 1px 0 rgba(255,255,255,0.04) inset,
     0 8px 24px rgba(0,0,0,0.4);
 }
+
+/* Simulation theme — a romanticised movie-terminal: deep true blacks, the
+ * orbs as the single saturated "hero" element, everything else neutral.
+ * See ANTI_CREEP.md's 2026-07-23 entry for why a whole second permanent
+ * theme is in scope here rather than being scope creep. */
+:root[data-theme="sim"] {
+  --bg:         #000000;
+  --bg-warm:    #000000;
+  --panel:      #0A0A0C;
+  --panel-2:    #121215;
+  --line:       #3A3D46;
+
+  --txt:        #E8E9ED;
+  --txt-dim:    #6E7280;
+  --txt-bright: #FFFFFF;
+
+  /* Luminous jewel tones — the one saturated colour family in this theme.
+   * Everything below (grid, MST lines, background, query marker) is
+   * deliberately desaturated toward neutral instead. */
+  --box-1:      #3B82F6;
+  --box-2:      #22D3A5;
+  --box-3:      #F5B729;
+  --box-4:      #B14DFF;
+  --box-5:      #22C7E0;
+
+  --hit:        #22D3A5;
+  --miss:       #FF5A6E;
+  --warn:       #F5B729;
+
+  /* Desaturated to neutral, unlike light/dark's saturated pink — here the
+   * query marker is part of the neutral environment, not an orb. */
+  --query:      #C7CAD3;
+
+  --geometry:   #6E7280;
+  --reasoning:  #E8E9ED;
+
+  --gated-in:   #E8E9ED;
+  --gated-out:  #4A4E5A;
+
+  --glass-fill:      rgba(10,10,12,0.55);
+  --glass-fill-2:    rgba(18,18,21,0.72);
+  --glass-border:    rgba(255,255,255,0.08);
+  --glass-edge:      rgba(0,0,0,0.5);
+  --glass-shadow:
+    0 12px 40px rgba(0,0,0,0.7),
+    0 1px 1px rgba(255,255,255,0.04);
+
+  --scrollbar-thumb:     rgba(232,233,237,0.16);
+  --ink-border:          rgba(232,233,237,0.08);
+  --query-wash:          rgba(199,202,211,0.10);
+  --query-border:        rgba(199,202,211,0.25);
+  --query-glow:          rgba(199,202,211,0.30);
+  --panel-wash:          rgba(18,18,21,0.7);
+  --panel-focus:         rgba(18,18,21,0.85);
+  --panel-border-strong: rgba(58,61,70,0.9);
+  --turn-shadow:
+    0 1px 0 rgba(255,255,255,0.03) inset,
+    0 6px 18px rgba(0,0,0,0.5);
+
+  /* Neutral washes rather than tinted — "everything else neutral" applies
+   * to the projector's background wash too, even though these two tokens
+   * are literally named after --box-1/--box-4. */
+  --box-1-wash:    rgba(255,255,255,0.05);
+  --box-4-wash:    rgba(255,255,255,0.04);
+  --topbar-shadow:
+    0 1px 0 rgba(255,255,255,0.03) inset,
+    0 8px 24px rgba(0,0,0,0.55);
+
+  /* Sim-only: the floor's infinite shader grid (see buildInfiniteGrid in
+   * scene.ts, Task 3) needs a brighter line than --line above, since it
+   * fades with distance instead of sitting at one flat opacity the way
+   * the classic GridHelper light/dark themes still use. */
+  --grid-line: #565A66;
+}

@@ -1,4 +1,4 @@
-import { Moon, Sun, Upload, Wrench } from "lucide-react";
+import { Moon, Orbit, Sun, Upload, Wrench } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -28,7 +28,6 @@ import {
   prefersDarkSystemTheme,
   readStoredTheme,
   resolveInitialTheme,
-  toggleTheme,
   type Theme,
 } from "@/lib/theme";
 import type { ChatResponse, Item, ItemsItem, ProjectionMeta, ProjectionStage } from "@/types";
@@ -99,15 +98,12 @@ export function App() {
     applyTheme(theme);
   }, [theme]);
 
-  const handleToggleTheme = useCallback(() => {
-    setTheme((current) => {
-      const next = toggleTheme(current);
-      // An explicit click always wins over the system preference from here
-      // on — persisting on every toggle (not just the first) is what makes
-      // that stick even if the user flips back and forth.
-      persistTheme(next);
-      return next;
-    });
+  const handleSetTheme = useCallback((next: Theme) => {
+    setTheme(next);
+    // An explicit click always wins over the system preference from here
+    // on — persisting on every selection (not just the first) is what
+    // makes that stick even if the user switches back and forth.
+    persistTheme(next);
   }, []);
 
   // The map renders populated before any search — the app's resting state is
@@ -260,15 +256,38 @@ export function App() {
           <Wrench size={14} />
           Dev tools
         </a>
-        <button
-          type="button"
-          className="theme-toggle"
-          aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-          title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-          onClick={handleToggleTheme}
-        >
-          {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-        </button>
+        <div className="theme-segmented" role="radiogroup" aria-label="Theme">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={theme === "light"}
+            className={`theme-segment${theme === "light" ? " active" : ""}`}
+            title="Light theme"
+            onClick={() => handleSetTheme("light")}
+          >
+            <Sun size={14} />
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={theme === "dark"}
+            className={`theme-segment${theme === "dark" ? " active" : ""}`}
+            title="Dark theme"
+            onClick={() => handleSetTheme("dark")}
+          >
+            <Moon size={14} />
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={theme === "sim"}
+            className={`theme-segment${theme === "sim" ? " active" : ""}`}
+            title="Simulation theme"
+            onClick={() => handleSetTheme("sim")}
+          >
+            <Orbit size={14} />
+          </button>
+        </div>
       </header>
 
       {error && (
