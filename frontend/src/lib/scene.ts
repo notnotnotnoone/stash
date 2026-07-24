@@ -607,10 +607,8 @@ const MATCHED_SCALE = 1.8
 const CAMERA_EASE = 0.06
 
 /** OrbitControls' dampingFactor — how quickly orbit/zoom momentum settles.
- *  Lower than three.js's own default (0.05) for a slightly heavier, more
- *  confident feel; still nowhere near a physics simulation — this is the
- *  one existing knob enableDamping already exposes, not a new dependency. */
-const ORBIT_DAMPING_FACTOR = 0.06
+ *  Higher value for smoother, more stable camera without oscillation. */
+const ORBIT_DAMPING_FACTOR = 0.15
 
 /** How long the camera must sit untouched before auto-pan engages. Long
  *  enough that a user actively orbiting or reading the map never sees it
