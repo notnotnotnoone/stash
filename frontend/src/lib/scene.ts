@@ -655,9 +655,9 @@ const INFINITE_GRID_PLANE_SIZE = 100_000
 /** Simulation-only bloom (UnrealBloomPass) — restrained and uniform on
  *  every orb, not per-orb intensity (that would be a new signal, not
  *  paint). */
-const BLOOM_STRENGTH = 0.5
-const BLOOM_RADIUS = 0.4
-const BLOOM_THRESHOLD = 0.2
+const BLOOM_STRENGTH = 0.12
+const BLOOM_RADIUS = 0.15
+const BLOOM_THRESHOLD = 0.65
 
 function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
