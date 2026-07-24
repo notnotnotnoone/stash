@@ -493,6 +493,15 @@ export function resolveToken(source: TokenSource, name: string): string {
   return value
 }
 
+/** Whether the Simulation theme's sim-only render features (infinite
+ *  shader grid, bloom, shimmer) should be active. Takes the raw
+ *  `data-theme` attribute value rather than reading `document` itself, so
+ *  it's testable without a DOM — its call sites below read the real
+ *  attribute via `document.documentElement.dataset.theme`. */
+export function isSimTheme(dataTheme: string | undefined | null): boolean {
+  return dataTheme === "sim"
+}
+
 /** Names both the user's label and the geometry's, always. In cluster mode
  *  this is what makes a disagreement readable: the screws render in the
  *  Christmas cluster's colour while the label admits they live in a tools box.
@@ -591,6 +600,24 @@ const PICK_THRESHOLD = 0.4
  *  fit into a sphere of this radius). */
 const GRID_DIVISIONS = 10
 const GRID_OPACITY = 0.25
+/** Simulation-only infinite floor grid (see buildInfiniteGrid). World units
+ *  per grid cell — matches the classic GridHelper's visual density at this
+ *  view's scale. */
+const INFINITE_GRID_CELL_SIZE = (VIEW_RADIUS * 2) / GRID_DIVISIONS
+/** Distance (world units, measured from the origin along the floor plane)
+ *  at which the grid begins fading toward fully transparent. Past the
+ *  item cloud, so the grid still frames the data at rest. */
+const INFINITE_GRID_FADE_START = VIEW_RADIUS * 1.5
+/** Distance at which the grid has fully faded out. No edge is ever
+ *  visible because the plane's real geometric edge (INFINITE_GRID_PLANE_SIZE
+ *  below) sits far past this. */
+const INFINITE_GRID_FADE_END = VIEW_RADIUS * 4
+/** The plane geometry's physical size. Deliberately far past
+ *  INFINITE_GRID_FADE_END so its true edge is never reachable by any
+ *  camera distance OrbitControls allows in practice. PlaneGeometry's
+ *  triangle count doesn't scale with size (still just two triangles), so
+ *  this costs nothing. */
+const INFINITE_GRID_PLANE_SIZE = 100_000
 
 function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -778,19 +805,83 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   // rebuilding it rather than mutating a colour in place — hence a
   // function instead of a one-off const, called once now and again from
   // setItems whenever the theme may have changed.
-  let grid: THREE.GridHelper | null = null
+  /** Simulation theme's floor grid: a single huge plane with a fragment
+   *  shader drawing anti-aliased grid lines that fade to fully transparent
+   *  with distance (see INFINITE_GRID_FADE_START/END) — no edge is ever
+   *  visible, which is the whole ask ("endless, because grids are part of a
+   *  simulation"). Replaces GridHelper only for this theme; light/dark keep
+   *  the classic finite grid (see rebuildGrid below). */
+  function buildInfiniteGrid(source: TokenSource): THREE.Mesh {
+    const lineColor = new THREE.Color(resolveToken(source, "--grid-line"))
+    const geometry = new THREE.PlaneGeometry(INFINITE_GRID_PLANE_SIZE, INFINITE_GRID_PLANE_SIZE)
+    geometry.rotateX(-Math.PI / 2)
+    const material = new THREE.ShaderMaterial({
+      transparent: true,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uColor: { value: lineColor },
+        uCellSize: { value: INFINITE_GRID_CELL_SIZE },
+        uFadeStart: { value: INFINITE_GRID_FADE_START },
+        uFadeEnd: { value: INFINITE_GRID_FADE_END },
+      },
+      vertexShader: `
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 worldPos = modelMatrix * vec4(position, 1.0);
+          vWorldPos = worldPos.xyz;
+          gl_Position = projectionMatrix * viewMatrix * worldPos;
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vWorldPos;
+        uniform vec3 uColor;
+        uniform float uCellSize;
+        uniform float uFadeStart;
+        uniform float uFadeEnd;
+
+        // Anti-aliased line grid via screen-space derivatives — a standard
+        // fwidth trick: each cell coordinate's distance from its nearest
+        // integer line, measured in screen-space pixels, so the line stays
+        // a crisp ~1px regardless of camera distance.
+        float gridLine(vec2 coord) {
+          vec2 d = abs(fract(coord - 0.5) - 0.5) / fwidth(coord);
+          return 1.0 - min(min(d.x, d.y), 1.0);
+        }
+
+        void main() {
+          float dist = length(vWorldPos.xz);
+          float fade = 1.0 - smoothstep(uFadeStart, uFadeEnd, dist);
+          if (fade <= 0.001) discard;
+          float line = gridLine(vWorldPos.xz / uCellSize);
+          if (line <= 0.001) discard;
+          gl_FragColor = vec4(uColor, line * fade * 0.9);
+        }
+      `,
+    })
+    const mesh = new THREE.Mesh(geometry, material)
+    mesh.position.y = -VIEW_RADIUS
+    mesh.frustumCulled = false
+    return mesh
+  }
+
+  let grid: THREE.GridHelper | THREE.Mesh | null = null
   function rebuildGrid(source: TokenSource) {
     if (grid) {
       scene.remove(grid)
       grid.geometry.dispose()
       ;(grid.material as THREE.Material).dispose()
     }
-    const gridColor = new THREE.Color(resolveToken(source, "--line"))
-    grid = new THREE.GridHelper(VIEW_RADIUS * 2, GRID_DIVISIONS, gridColor, gridColor)
-    grid.position.y = -VIEW_RADIUS
-    const material = grid.material as THREE.Material
-    material.transparent = true
-    material.opacity = GRID_OPACITY
+    if (isSimTheme(document.documentElement.dataset.theme)) {
+      grid = buildInfiniteGrid(source)
+    } else {
+      const gridColor = new THREE.Color(resolveToken(source, "--line"))
+      const helper = new THREE.GridHelper(VIEW_RADIUS * 2, GRID_DIVISIONS, gridColor, gridColor)
+      helper.position.y = -VIEW_RADIUS
+      const material = helper.material as THREE.Material
+      material.transparent = true
+      material.opacity = GRID_OPACITY
+      grid = helper
+    }
     scene.add(grid)
   }
   rebuildGrid(styles)

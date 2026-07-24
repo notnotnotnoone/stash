@@ -20,6 +20,7 @@ import {
   horizontalStretchFor,
   hoverLabel,
   isMatched,
+  isSimTheme,
   itemHasTag,
   itemOpacity,
   minimumSpanningTreeLinks,
@@ -478,5 +479,16 @@ describe("hoverLabel", () => {
 
   it("omits the cluster when there isn't one", () => {
     expect(hoverLabel(item({ name: "tent", cluster: null }))).toBe("tent · ATTIC-01")
+  })
+})
+
+describe("isSimTheme", () => {
+  it("is true only for the exact string \"sim\"", () => {
+    expect(isSimTheme("sim")).toBe(true)
+    expect(isSimTheme("dark")).toBe(false)
+    expect(isSimTheme("light")).toBe(false)
+    expect(isSimTheme(undefined)).toBe(false)
+    expect(isSimTheme(null)).toBe(false)
+    expect(isSimTheme("")).toBe(false)
   })
 })
