@@ -16,17 +16,23 @@ This will:
 - Auto-build the frontend if needed
 - Open your browser to http://localhost:47821
 
-Start asking questions like "do I have a power bank?" or "camping gear" immediately.
+You can immediately browse the 3D map and see your inventory.
 
-**Note**: The demo shows the 3D map and inventory browsing. To enable AI chat (asking questions in natural language), set these environment variables:
-- `OPENAI_API_KEY`: Your OpenAI API key (for embeddings)
-- `FLEXROUTER_CONFIG`: Path to your FlexRouter config file (for LLM reasoning)
+**To enable AI chat** (ask questions in natural language), you need a free Groq API key:
 
-Or create a `config.yaml` file (see Setup below).
+1. Sign up at https://console.groq.com (free, no credit card)
+2. Go to API Keys → Create API Key
+3. Set it as an environment variable:
+   ```bash
+   export GROQ_API_KEY=gsk_...
+   ```
+4. Restart the app: `uv run web_app.py`
+
+That's it. Groq's free tier (6,000 tokens/minute) is plenty for personal use.
 
 ## Full Setup
 
-For full functionality (ingestion, custom data, AI chat):
+For ingestion (adding your own boxes via Claude Desktop):
 
 ```bash
 uv sync
@@ -35,15 +41,19 @@ uv sync
 Create `config.yaml` (gitignored) at the repo root:
 
 ```yaml
-openai_api_key: sk-...
-flexrouter_config: /path/to/your/flexrouter.yaml
+# Required for AI chat
+groq_api_key: gsk-your-groq-key-here
+
+# Optional: OpenAI key for embeddings (only needed if you're adding your own inventory)
+# If you skip this, you can only use the demo data
+openai_api_key: sk-your-openai-key-here
 ```
 
 Or use environment variables (they take precedence):
 
 ```bash
-export OPENAI_API_KEY=sk-...
-export FLEXROUTER_CONFIG=/path/to/your/flexrouter.yaml
+export GROQ_API_KEY=gsk_...
+export OPENAI_API_KEY=sk-...  # optional, only for ingestion
 ```
 
 Registering the MCP server below is optional — ingestion (see below) now goes through the web

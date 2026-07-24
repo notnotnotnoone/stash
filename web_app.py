@@ -14,8 +14,10 @@ turns ride along unchanged (see the candidate re-injection rule in
 .superpowers/sdd/v3-contract.md).
 """
 
+import asyncio
 import json
 import logging
+import os
 import shutil
 import struct
 import threading
@@ -39,14 +41,20 @@ from stash.db import connect
 from stash.config import get as cfg
 from stash.clustering import cluster_items
 from stash.projection import project_items, project_query
-from flexrouter import (
-    AttemptEvent,
-    AttemptFailedEvent,
-    DeltaEvent,
-    DoneEvent,
-    FlexRouter,
-    RouterBusy,
-)
+
+# Optional: FlexRouter for advanced multi-provider routing
+try:
+    from flexrouter import (
+        AttemptEvent,
+        AttemptFailedEvent,
+        DeltaEvent,
+        DoneEvent,
+        FlexRouter,
+        RouterBusy,
+    )
+    HAS_FLEXROUTER = True
+except ImportError:
+    HAS_FLEXROUTER = False
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("stash.web_app")
@@ -149,16 +157,42 @@ async def startup():
 app.mount("/static", StaticFiles(directory="static"), name="static")
 app.mount("/photos", StaticFiles(directory="photos"), name="photos")
 
-# Initialize FlexRouter (optional for demo mode)
-router = None
-try:
-    flexrouter_config = cfg("flexrouter_config", default=None)
-    if flexrouter_config:
-        router = FlexRouter(flexrouter_config)
+# Initialize LLM client (supports Groq or OpenAI directly, or FlexRouter for advanced routing)
+llm_client = None
+llm_provider = None
+
+# Try FlexRouter first (if configured)
+if HAS_FLEXROUTER:
+    try:
+        flexrouter_config = cfg("flexrouter_config", default=None)
+        if flexrouter_config:
+            router = FlexRouter(flexrouter_config)
+            llm_client = router
+            llm_provider = "flexrouter"
+            logger.info("Using FlexRouter for LLM")
+    except Exception as e:
+        logger.warning(f"FlexRouter initialization failed: {e}")
+
+# Fall back to direct Groq or OpenAI
+if llm_client is None:
+    groq_key = cfg("groq_api_key", default=None) or os.environ.get("GROQ_API_KEY")
+    openai_key = cfg("openai_api_key", default=None) or os.environ.get("OPENAI_API_KEY")
+    
+    if groq_key:
+        import openai
+        llm_client = openai.OpenAI(
+            api_key=groq_key,
+            base_url="https://api.groq.com/openai/v1",
+        )
+        llm_provider = "groq"
+        logger.info("Using Groq for LLM")
+    elif openai_key:
+        import openai
+        llm_client = openai.OpenAI(api_key=openai_key)
+        llm_provider = "openai"
+        logger.info("Using OpenAI for LLM")
     else:
-        logger.warning("No flexrouter_config provided. LLM features disabled.")
-except Exception as e:
-    logger.warning(f"FlexRouter initialization failed: {e}. LLM features disabled.")
+        logger.warning("No LLM provider configured. AI chat disabled.")
 
 SYSTEM_PROMPT = (
     "You are an inventory assistant for Stash, a catalogue of physical storage boxes.\n"
@@ -543,22 +577,20 @@ def _inventory_ceiling() -> int:
 
 
 def _dynamic_token_budget(system_msg: dict, history_msgs: list[dict]) -> int:
-    """This turn's item-basket budget: whichever is smaller of (a) the room actually free on
-    the provider(s) that could realistically serve this request right now, after reserving
-    space for the conversation-so-far and the model's own reply, or (b) enough to hold the
-    entire current inventory. Falls back to FALLBACK_TOKEN_BUDGET if the capacity read itself
-    fails for any reason — sizing must never be the reason a question fails to get answered.
+    """This turn's item-basket budget. For FlexRouter, uses actual capacity. For direct
+    Groq/OpenAI, uses a fixed budget (Groq's free tier is 6k TPM, so 4k is safe).
     """
-    try:
-        capacity = router.remaining_capacity(tier="default")
-        tpm_remaining = min(v["tpm_remaining"] for v in capacity.values())
-    except Exception as exc:
-        logger.warning("remaining_capacity unavailable (%s), using a fixed token budget", exc)
-        return FALLBACK_TOKEN_BUDGET
-
-    available = tpm_remaining - _history_tokens(system_msg, history_msgs) - RESERVED_REPLY_TOKENS
-    available = max(0, available)
-    return min(available, _inventory_ceiling())
+    if llm_provider == "flexrouter":
+        try:
+            capacity = llm_client.remaining_capacity(tier="default")
+            tpm_remaining = min(v["tpm_remaining"] for v in capacity.values())
+            available = tpm_remaining - _history_tokens(system_msg, history_msgs) - RESERVED_REPLY_TOKENS
+            available = max(0, available)
+            return min(available, _inventory_ceiling())
+        except Exception as exc:
+            logger.warning("remaining_capacity unavailable (%s), using a fixed token budget", exc)
+    
+    return FALLBACK_TOKEN_BUDGET
 
 
 def _elapsed_ms(t0: float) -> int:
@@ -955,10 +987,10 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
                     return
 
             # Check if LLM is configured
-            if router is None:
+            if llm_client is None:
                 yield _sse_frame({
                     "type": "failed",
-                    "error": "LLM features not configured. Set FLEXROUTER_CONFIG environment variable or add flexrouter_config to config.yaml to enable AI chat."
+                    "error": "LLM features not configured. Set GROQ_API_KEY environment variable or add groq_api_key to config.yaml to enable AI chat."
                 })
                 return
 
@@ -1104,14 +1136,29 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
             answer_parts: list[str] = []
             model_detail = "unknown"
 
-            async def _stream_attempt(messages):
-                """Run one router.agenerate_stream attempt: forward attempt/attempt_failed/delta
-                frames as they arrive and collect the answer text (into answer_parts) and the
-                model detail (into model_detail) for the caller to use once the attempt finishes.
-                Raises RouterBusy — or whatever else the router raises — straight through; the
-                caller decides what an attempt failure means."""
+            async def _stream_direct(messages):
+                """Stream from direct OpenAI/Groq API."""
                 nonlocal model_detail
-                async for event in router.agenerate_stream(messages=messages, tier="default"):
+                try:
+                    stream = await asyncio.to_thread(
+                        lambda: llm_client.chat.completions.create(
+                            model="llama-3.3-70b-versatile" if llm_provider == "groq" else "gpt-4o-mini",
+                            messages=messages,
+                            stream=True,
+                        )
+                    )
+                    for chunk in stream:
+                        if chunk.choices and chunk.choices[0].delta.content:
+                            answer_parts.append(chunk.choices[0].delta.content)
+                            yield _sse_frame({"type": "delta", "text": chunk.choices[0].delta.content})
+                    model_detail = "llama-3.3-70b-versatile" if llm_provider == "groq" else "gpt-4o-mini"
+                except Exception as e:
+                    raise
+
+            async def _stream_flexrouter(messages):
+                """Stream from FlexRouter."""
+                nonlocal model_detail
+                async for event in llm_client.agenerate_stream(messages=messages, tier="default"):
                     if isinstance(event, AttemptEvent):
                         yield _sse_frame({
                             "type": "attempt",
@@ -1139,36 +1186,14 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
                         )
 
             try:
-                async for frame in _stream_attempt(llm_messages):
-                    yield frame
-            except RouterBusy:
-                # The dynamically-sized attempt above was refused by every model in the tier's
-                # available pool. Retry exactly once at the fixed, known-safe FALLBACK_TOKEN_BUDGET —
-                # never a gradual shrink, since each attempt already costs a full retry cascade (see
-                # the V3.1 design spec §3 step 8).
-                logger.warning(
-                    "dynamic-budget attempt exhausted tier 'default', retrying at FALLBACK_TOKEN_BUDGET"
-                )
-                filled, stats = _fill_from_items(all_items, token_budget=FALLBACK_TOKEN_BUDGET)
-                filled_ids = {it["id"] for it in filled}
-                results = _serialize_results(all_items, filled_ids, xyz_by_id, cluster_by_id)
-                prompt_sent = _build_user_message(query, filled)
-                final_user_msg = {"role": "user", "content": prompt_sent}
-                llm_messages = [system_msg, *history_msgs, final_user_msg]
-                answer_parts = []
-                try:
-                    async for frame in _stream_attempt(llm_messages):
+                if llm_provider == "flexrouter":
+                    async for frame in _stream_flexrouter(llm_messages):
                         yield frame
-                except Exception as exc:
-                    async for frame in _fail(
-                        exc, "router.agenerate_stream failed for query %r (fallback attempt)", query
-                    ):
+                else:
+                    async for frame in _stream_direct(llm_messages):
                         yield frame
-                    return
             except Exception as exc:
-                # Every provider failed. Answer neither yes nor no — see the module docstring and
-                # v3-contract.md for why this refuses to guess from geometry alone.
-                async for frame in _fail(exc, "router.agenerate_stream failed for query %r", query):
+                async for frame in _fail(exc, "LLM call failed for query %r", query):
                     yield frame
                 return
 
@@ -1176,24 +1201,30 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
             pipeline.append({"stage": "reason", "ms": _elapsed_ms(t0), "detail": model_detail})
 
             # A second, blocking call that asks which of the candidates the just-completed
-            # answer actually names. Runs only on this success path — the `except RouterBusy`
-            # branches above already `return` with a `failed` frame before ever reaching here,
-            # so a total failure on the main call correctly never triggers this. Its own failure
-            # must never affect the answer already assembled above or turn this into a `failed`
-            # response — only an empty highlight list for this turn. See
-            # docs/superpowers/specs/2026-07-18-grounded-answer-highlighting-design.md section
-            # 3/5 for why this is deliberately isolated from the main call's error handling.
+            # answer actually names. Runs only on this success path.
             matched_item_ids: list[int] = []
             try:
                 candidate_lines = "\n".join(serialize_item(it) for it in filled)
-                classify_response = await router.agenerate(
-                    messages=[{
-                        "role": "user",
-                        "content": CLASSIFY_PROMPT.format(candidates=candidate_lines, answer=answer),
-                    }],
-                    tier="default",
-                    response_format=MATCHED_ITEMS_RESPONSE_FORMAT,
-                )
+                classify_messages = [{
+                    "role": "user",
+                    "content": CLASSIFY_PROMPT.format(candidates=candidate_lines, answer=answer),
+                }]
+                
+                if llm_provider == "flexrouter":
+                    classify_response = await llm_client.agenerate(
+                        messages=classify_messages,
+                        tier="default",
+                        response_format=MATCHED_ITEMS_RESPONSE_FORMAT,
+                    )
+                else:
+                    classify_response = await asyncio.to_thread(
+                        lambda: llm_client.chat.completions.create(
+                            model="llama-3.3-70b-versatile" if llm_provider == "groq" else "gpt-4o-mini",
+                            messages=classify_messages,
+                            response_format=MATCHED_ITEMS_RESPONSE_FORMAT,
+                        )
+                    )
+                
                 raw_content = classify_response["choices"][0]["message"]["content"]
                 matched_item_ids = _parse_matched_item_ids(raw_content, filled_ids)
             except Exception as exc:
