@@ -8,9 +8,11 @@
  * shed" instrument look to a light, liquid-glass shell — frosted white panels
  * (topbar, chat panel, inspector) floating over the projector's point cloud,
  * which now sits on a pale ground instead of near-black. The dark theme is a
- * real, reachable alternate again (see the topbar toggle in App.tsx) rather
- * than dead code — light is simply the default `:root`, dark is the
- * `:root[data-theme="dark"]` override block below.
+ * real, reachable alternate again (see the topbar's 3-state segmented control
+ * in App.tsx) rather than dead code — light is simply the default `:root`,
+ * dark is the `:root[data-theme="dark"]` override block below. A third theme,
+ * Simulation, is a deliberate one-off exception (see ANTI_CREEP.md's
+ * 2026-07-23 entry) with its own override block further down.
  */
 
 :root {
