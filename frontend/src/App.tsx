@@ -74,7 +74,18 @@ function toSelectedItem(item: ProjectorItem): Item {
 export function App() {
   const [items, setItems] = useState<ItemsItem[]>([]);
   const [projection, setProjection] = useState<ProjectionMeta | null>(null);
-  const [projectionStage, setProjectionStage] = useState<ProjectionStage>("idle");
+  const [projectionStage, setProjectionStage] = useState<ProjectionStage>({
+    stage: "idle",
+    current_inventory: { item_count: 0, max_id: 0 },
+    cache: { has_cache: false, is_ready: false },
+    stage_descriptions: {
+      idle: "Idle",
+      reading_inventory: "Reading inventory…",
+      computing_layout: "Computing layout…",
+      grouping_items: "Grouping items…",
+      ready: "Ready",
+    },
+  });
   const [boxes, setBoxes] = useState<string[]>([]);
   const [tags, setTags] = useState<string[]>([]);
   const [activeTag, setActiveTag] = useState<string | null>(null);

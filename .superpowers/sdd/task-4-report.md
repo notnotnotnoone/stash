@@ -1,107 +1,56 @@
-# Task 4 Report: Frontend type for `matched_item_ids`
+# Task 4 report: Bloom post-processing (Simulation theme)
 
-Branch: `v3.1`
-Commit: `80661f5`
+Branch: `v3.2`
+Base: `5e13aab` — Head: `fb23562`
 
-(Note: this file previously held an unrelated report from a different task's
-"Task 4" numbering on an earlier branch — superseded here.)
+## Summary
+Implemented all 9 steps from `task-4-brief.md` verbatim in `frontend/src/lib/scene.ts`:
+1. Added imports for `EffectComposer`, `RenderPass`, `UnrealBloomPass`, `OutputPass` from
+   `three/examples/jsm/postprocessing/*`.
+2. Added `BLOOM_STRENGTH = 0.5`, `BLOOM_RADIUS = 0.4`, `BLOOM_THRESHOLD = 0.2` constants right
+   after `INFINITE_GRID_PLANE_SIZE`.
+3. Built `composer` (EffectComposer + RenderPass + UnrealBloomPass + OutputPass) right after
+   `renderer.toneMappingExposure = 1.1`.
+4. `resize()` now also calls `composer.setSize(width, height)`.
+5. `tick()` renders through `composer.render()` when `isSimTheme(document.documentElement.dataset.theme)`
+   is true, otherwise falls back to `renderer.render(scene, camera)` for light/dark.
+6. `dispose()` now calls `composer.dispose()`, `bloomPass.dispose()`, `outputPass.dispose()`
+   before `renderer.dispose()`.
 
-## What was implemented
+No new color literals were introduced (bloom constants are numeric tuning params, not colors),
+so no `resolveToken` calls were needed. No new exports were added — matches the brief's
+"internal to createScene" contract.
 
-### Step 1: Updated `ChatResponse` Interface
+## Verification
+- `npx vitest run`: 5 test files pass in full, 1 file (`projectionStatus.test.ts`) has the 3
+  pre-existing unrelated failures documented in my task instructions (`item_count`/
+  `ProjectionStageStatus` type mismatches unrelated to scene.ts). `scene.test.ts` passes in full.
+  Totals: 74 pass / 3 fail (baseline) out of 77.
+- `npm run build` (tsc -b): fails with the same pre-existing baseline errors in `App.tsx`,
+  `api.ts`, `projectionStatus.test.ts`, `DevPage.tsx` — zero errors in `scene.ts`. No new tsc
+  errors introduced by this change.
+- Manual browser check via `?tune=1` (TunePage, which drives `createScene` directly):
+  - Page loaded, scene rendered, only pre-existing warnings appeared in console (RGBELoader
+    deprecation notice, GLSL double-precision warnings from the standard shader compile) — no
+    new errors from adding the composer/bloom passes.
+  - TunePage has no theme-switch UI, so I forced the Simulation branch via
+    `document.documentElement.dataset.theme = 'sim'` in the JS console tool. After forcing sim
+    theme and letting the scene keep rendering (~1.5s of continued frames), no new console errors
+    or exceptions appeared — confirms `composer.render()` executes without throwing across
+    multiple frames with the bloom pass active.
+  - Did NOT get a literal visual screenshot: the Browser pane's `computer` screenshot action
+    timed out after 30s, consistent with the documented sandbox limitation (backgrounded tab
+    throttles requestAnimationFrame for animated WebGL content). This was flagged ahead of time as
+    an expected limitation, not a new bug. Substituted with the console/exception check above plus
+    code-level review of the render branch: the `isSimTheme` gate is exactly right (only `'sim'`
+    takes the composer path; light/dark render straight to canvas exactly as before this task).
+  - Did not visually confirm the bloom's rim glow, proportional scaling on window resize, or the
+    absence of "too many WebGL contexts" warnings across repeated reloads — these require actual
+    rendered pixels / multiple reload cycles the sandboxed pane can't reliably produce. The
+    dispose symmetry (every construction — `composer`, `bloomPass`, `outputPass` — has a matching
+    dispose call, verified by code inspection) is the strongest available evidence against a
+    context leak; a human should still eyeball this in a real browser per Step 7 of the brief.
 
-**File:** `frontend/src/types.ts` (lines 67-88)
-
-Added the `matched_item_ids: number[]` field to the `ChatResponse` interface with comprehensive documentation:
-
-```typescript
-/** Ids of every item `answer` actually names or asserts something about, parsed by a
- *  separate classification call made after the answer finishes (see web_app.py's
- *  _parse_matched_item_ids). Empty when nothing was asserted, or when that
- *  classification call failed or didn't parse — a classification failure still
- *  leaves `answer` fully intact, just with no items to highlight for that turn. */
-matched_item_ids: number[];
-```
-
-The field follows the existing doc comment style and was placed at the end of the interface.
-
-**Type Inheritance:** The `DoneEvent extends ChatResponse` relationship means `DoneEvent` automatically inherits the new field without requiring direct modification.
-
-### Step 2: Build & Typecheck
-
-**Before Fix (Build Output):**
-```
-> frontend@0.0.0 build
-> tsc -b && vite build
-
-src/lib/chat.test.ts(73,37): error TS2345: Argument of type '...' is not assignable to parameter of type 'ChatStreamEvent'.
-  Property 'matched_item_ids' is missing in type '...' but required in type 'DoneEvent'.
-src/lib/chat.test.ts(82,37): error TS2345: Argument of type '...' is not assignable to parameter of type 'ChatStreamEvent'.
-  Property 'matched_item_ids' is missing in type '...' but required in type 'DoneEvent'.
-```
-
-**Root Cause:** Two test fixtures in `frontend/src/lib/chat.test.ts` constructed `DoneEvent` objects without the required `matched_item_ids` field.
-
-**After Fix (Build Output):**
-```
-> frontend@0.0.0 build
-> tsc -b && vite build
-
-[36mvite v8.1.5 [32mbuilding client environment for production...[36m[39m
-[2Ktransforming...✓ 1796 modules transformed.
-rendering chunks...
-computing gzip size...
-dist/index.html                          0.46 kB │ gzip:   0.29 kB
-dist/assets/studio-env-_xeZGOoV.hdr  1,680.23 kB
-dist/assets/index-Yq2vFLgl.css          22.58 kB │ gzip:   5.25 kB
-dist/assets/index-wjdCFY1s.js          775.31 kB │ gzip: 209.87 kB
-
-[32m✓ built in 3.98s[39m
-```
-
-Build succeeds with no TypeScript errors. (Chunk size warning is a pre-existing performance note unrelated to this task.)
-
-### Step 3: Test Fixture Updates
-
-**File:** `frontend/src/lib/chat.test.ts`
-
-Fixed two test fixtures by adding `matched_item_ids: []`:
-
-1. **Line 76:** In the `"done finalizes the turn and clears streaming"` test
-2. **Line 85:** In the `"done with no prior deltas uses the event's answer field directly"` test
-
-Both fixtures use empty arrays, appropriate for test data where the matched-item-id logic is not being tested.
-
-### Step 4: Commit
-
-```
-commit 80661f5
-Author: Daniel <lidaniel645@gmail.com>
-Date:   Mon Jul 20 18:54:43 2026 -0700
-
-    feat: add matched_item_ids to the ChatResponse type
-
- frontend/src/lib/chat.test.ts | 4 ++--
- frontend/src/types.ts         | 6 ++++++
- 2 files changed, 8 insertions(+), 2 deletions(-)
-```
-
-## Files changed
-
-1. **frontend/src/types.ts** — Added `matched_item_ids: number[]` field with documentation
-2. **frontend/src/lib/chat.test.ts** — Updated two test fixtures to include the new required field
-
-## Self-review
-
-- **Type signature:** Correctly represents `matched_item_ids` as `number[]` (array of item IDs)
-- **Documentation:** Clear, descriptive comment explaining the field's purpose and edge cases
-- **Type inheritance:** `DoneEvent extends ChatResponse` correctly inherits the field
-- **Test coverage:** Both failing test fixtures identified and fixed
-- **Build status:** `tsc -b && vite build` succeeds cleanly (exit 0)
-- **Commit message:** Matches exact format from brief: `feat: add matched_item_ids to the ChatResponse type`
-- **Scope:** Only changed what was necessary—no unrelated modifications
-- **Verification:** No TypeScript errors, no type safety regressions
-
-## Next steps
-
-Task 5 (scene.ts matched-item highlight treatment) can now use the properly-typed `matched_item_ids` field with full type safety.
+## Commit
+`fb23562` on top of `5e13aab` — "feat: uniform bloom for Simulation theme", 1 file changed
+(`frontend/src/lib/scene.ts`, 37 insertions, 1 deletion).

@@ -2,13 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 
 import { fetchItems, fetchLoadDemoStatus, loadDemo } from "@/lib/api";
 import { canConfirmDelete, DELETE_CONFIRM_WORD } from "@/lib/devConfirm";
-import { emptyStateLabel, pollProjectionStatus } from "@/lib/projectionStatus";
+import { emptyStateLabel, pollProjectionStatus, type LoadingDisplay } from "@/lib/projectionStatus";
 import type { DemoDataset, LoadDemoStatus } from "@/types";
 import "@/styles/dev.css";
 
 type LoadStatus =
   | { kind: "idle" }
-  | { kind: "loading"; detail: string; percent: number | null }
+  | { kind: "loading"; detail: string | LoadingDisplay; percent: number | null }
   | { kind: "done"; boxes: number; items: number }
   | { kind: "error"; message: string };
 
@@ -151,7 +151,11 @@ export function DevPage() {
 
       {status.kind === "loading" && (
         <div className="dev-status dev-status-progress" role="status">
-          <div className="dev-progress-text">{status.detail}</div>
+          <div className="dev-progress-text">
+            {typeof status.detail === "string"
+              ? status.detail
+              : status.detail?.title || "Loading…"}
+          </div>
           <div className="dev-progress-bar" data-indeterminate={status.percent === null}>
             <div
               className="dev-progress-fill"

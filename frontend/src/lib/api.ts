@@ -19,7 +19,6 @@ import type {
   ProjectionStage,
   DemoDataset,
   SaveItemsResponse,
-  ProjectionStageName,
 } from "@/types";
 
 /** fetch() itself throws a bare `TypeError: Failed to fetch` (Chrome) /
