@@ -117,3 +117,14 @@ sessions don't re-propose it without knowing it was already considered.)*
   development. Will be removed once the new UI is finalized. Not exposed in the UI (no toggle
   button), no documentation, purely a dev convenience. The moment the old version is no longer
   useful, delete `frontend/dist-old/` and remove the dual-mount logic from `web_app.py`.
+- **2026-07-23: Simulation theme — a third, permanent render identity for the projector.**
+  Started as a pure aesthetic want ("it needs to look more visually impressive," not a fixed
+  problem) — fails the charter's question #1 outright, by explicit admission during a grilling
+  session. Accepted anyway, as a deliberate one-off exception, because it changes *how the
+  system is operated* (question #2): it's a third value on the existing `Theme` type
+  (`light`/`dark`/`sim`), delivered through the theme toggle mechanism that already exists —
+  zero new backend surface, zero new data, zero new AI judgment calls. Scoped and fully designed
+  across two grilling sessions before any code was written (see
+  `docs/superpowers/plans/2026-07-23-simulation-theme.md`). Not a precedent for skipping the
+  four-question test on future purely-aesthetic asks — this one happened to survive question #2
+  cleanly; the next one may not.
