@@ -14,7 +14,7 @@ path — the app reads both from there, not from environment variables:
 
 ```yaml
 openai_api_key: sk-...
-flexrouter_config: C:/projects/router/flexrouter.yaml
+flexrouter_config: <path-to-your-flexrouter-config>/flexrouter.yaml
 ```
 
 Registering the MCP server below is optional — ingestion (see below) now goes through the web
@@ -28,7 +28,7 @@ Register the MCP server in Claude Desktop (`claude_desktop_config.json`):
   "mcpServers": {
     "stash": {
       "command": "python",
-      "args": ["C:/projects/boxes/mcp_server.py"]
+      "args": ["<path-to-repo>/mcp_server.py"]
     }
   }
 }
@@ -36,7 +36,7 @@ Register the MCP server in Claude Desktop (`claude_desktop_config.json`):
 
 ## Ingestion
 
-To catalog a box, open `http://localhost:8000/?upload=1` (once the app is running):
+To catalog a box, open `http://localhost:47821/?upload=1` (once the app is running):
 
 1. Enter the box ID and location, and drop in the location/contents photos, then click Upload —
    this writes the photos into `inbox/{BOX_ID}/` with the naming convention
@@ -85,15 +85,6 @@ uv run web_app.py           # terminal 1 — API on 127.0.0.1:47821
 cd frontend && npm run dev  # terminal 2 — UI on a Vite port, proxying /items, /chat, /photos
 ```
 
-### Preserved versions
-
-`v1/`, `v2/`, `v3/`, and `experimental/` at the repo root are git worktrees, not regular
-folders — frozen snapshots of past milestones (`v1` pre-React, `v2` pre-chat-rewrite, `v3`
-current) plus a live `experimental` branch for in-progress work that shouldn't land directly
-on `v2-projector` until it's ready. Each needs its own `uv sync` (and `npm install` in
-`frontend/` for `v2`/`v3`/`experimental`) before it'll run — dependencies aren't checked into
-git. See `git worktree list` for what's pinned where.
-
 ## Structure
 
 ```
@@ -112,6 +103,4 @@ config.yaml            openai_api_key + flexrouter_config (gitignored, not in en
 stash.db               SQLite database (created on first run, gitignored)
 inbox/                 Drop box photos here before ingestion sessions
 photos/                 Saved box photos (referenced in DB, gitignored)
-v1/, v2/, v3/,          Frozen/live git worktrees preserving past milestones — see
-  experimental/          "Preserved versions" above
 ```
