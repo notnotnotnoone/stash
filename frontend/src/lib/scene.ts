@@ -1013,6 +1013,7 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   let pointerInside = false
   let hovered: ProjectorItem | null = null
   let lastPointerEvent: { x: number; y: number } | null = null
+  let lastPointerX = 0
 
   function rebuildLines() {
     if (!queryXyz || neighbourIds.length === 0) {
@@ -1243,6 +1244,18 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
 
   function onPointerMove(event: PointerEvent) {
     updatePointer(event)
+
+    if ((event.buttons & 5) === 5) {
+      const deltaX = event.clientX - lastPointerX
+      const rollSpeed = 0.005
+      const rollAngle = deltaX * rollSpeed
+
+      const forward = new THREE.Vector3()
+      camera.getWorldDirection(forward)
+      camera.rotateOnWorldAxis(forward, rollAngle)
+    }
+
+    lastPointerX = event.clientX
   }
 
   function onPointerLeave() {
