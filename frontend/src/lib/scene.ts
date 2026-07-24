@@ -12,6 +12,10 @@
 import * as THREE from "three"
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js"
 import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js"
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js"
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js"
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js"
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js"
 
 import type { Item } from "@/types"
 import studioEnvUrl from "@/assets/studio-env.hdr"
@@ -619,6 +623,13 @@ const INFINITE_GRID_FADE_END = VIEW_RADIUS * 4
  *  this costs nothing. */
 const INFINITE_GRID_PLANE_SIZE = 100_000
 
+/** Simulation-only bloom (UnrealBloomPass) — restrained and uniform on
+ *  every orb, not per-orb intensity (that would be a new signal, not
+ *  paint). */
+const BLOOM_STRENGTH = 0.5
+const BLOOM_RADIUS = 0.4
+const BLOOM_THRESHOLD = 0.2
+
 function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
 }
@@ -662,6 +673,23 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   // page's --bg/--panel tokens still render as their exact hex, unshifted.
   renderer.toneMapping = THREE.ACESFilmicToneMapping
   renderer.toneMappingExposure = 1.1
+
+  // --- post-processing (Simulation theme only) ---------------------------
+  // Built unconditionally (cheap — a couple of render targets) but only
+  // ever rendered through when isSimTheme() is true (see the render
+  // branch in tick() below); light/dark keep rendering straight to the
+  // canvas via renderer.render, unchanged from before this existed.
+  const composer = new EffectComposer(renderer)
+  composer.addPass(new RenderPass(scene, camera))
+  const bloomPass = new UnrealBloomPass(
+    new THREE.Vector2(canvas.clientWidth || 1, canvas.clientHeight || 1),
+    BLOOM_STRENGTH,
+    BLOOM_RADIUS,
+    BLOOM_THRESHOLD,
+  )
+  composer.addPass(bloomPass)
+  const outputPass = new OutputPass()
+  composer.addPass(outputPass)
 
   const controls = new OrbitControls(camera, canvas)
   controls.enableDamping = true
@@ -1201,6 +1229,7 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
     const width = canvas.clientWidth || 1
     const height = canvas.clientHeight || 1
     renderer.setSize(width, height, false)
+    composer.setSize(width, height)
     camera.aspect = width / height
     camera.updateProjectionMatrix()
   }
@@ -1231,7 +1260,11 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
     }
     canvas.style.cursor = hit ? "pointer" : "default"
 
-    renderer.render(scene, camera)
+    if (isSimTheme(document.documentElement.dataset.theme)) {
+      composer.render()
+    } else {
+      renderer.render(scene, camera)
+    }
   }
   tick()
 
@@ -1263,6 +1296,9 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
     markerMaterial.dispose()
     linesGeometry.dispose()
     linesMaterial.dispose()
+    composer.dispose()
+    bloomPass.dispose()
+    outputPass.dispose()
     renderer.dispose()
   }
 
