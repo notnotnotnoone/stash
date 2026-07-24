@@ -516,6 +516,35 @@ export function hoverLabel(item: ProjectorItem): string {
   return parts.join(" · ")
 }
 
+/** Golden-angle spacing (radians) between consecutive orbs' shimmer phase
+ *  offsets. An even fraction of 2π (e.g. index * π/2) would eventually
+ *  re-sync some subset of orbs; this irrational step never repeats
+ *  exactly, so thousands of orbs stay visibly out of phase with each other
+ *  instead of drifting into a shared pulse. */
+export const SHIMMER_PHASE_STEP = 2.399963
+
+/** Simulation theme's shimmer amplitude — how far an orb's scale drifts
+ *  from 1, each way. Low: this reads as "quietly alive," not a pulse. */
+export const SHIMMER_AMPLITUDE = 0.06
+
+/** Radians per second the shimmer cycles at — a slow, calm breathing rate. */
+export const SHIMMER_SPEED = 0.8
+
+/** Deterministic per-orb phase offset — see SHIMMER_PHASE_STEP. The same
+ *  index always gives the same phase, so shimmer is stable across
+ *  re-renders of the same item set (only the item count/order changing
+ *  shifts it). */
+export function shimmerPhase(index: number): number {
+  return (index * SHIMMER_PHASE_STEP) % (2 * Math.PI)
+}
+
+/** Scale multiplier for one orb at one moment — 1 at rest, drifting within
+ *  ±SHIMMER_AMPLITUDE. Callers gate this behind isSimTheme and
+ *  prefersReducedMotion; it has no opinion on either. */
+export function shimmerScale(phase: number, timeSeconds: number): number {
+  return 1 + SHIMMER_AMPLITUDE * Math.sin(timeSeconds * SHIMMER_SPEED + phase)
+}
+
 // ---------------------------------------------------------------------------
 // WebGL scene
 // ---------------------------------------------------------------------------
@@ -974,6 +1003,13 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
   let lastMatchedIds: readonly number[] = []
   let lastMinOrbDistance = MIN_ORB_DISTANCE
 
+  let shimmerPhases: number[] = []
+  let shimmerBaseScales: number[] = []
+  const shimmerMatrix = new THREE.Matrix4()
+  const shimmerPosition = new THREE.Vector3()
+  const shimmerScaleVec = new THREE.Vector3()
+  const shimmerQuaternion = new THREE.Quaternion()
+
   const raycaster = new THREE.Raycaster()
   const pointer = new THREE.Vector2()
   let pointerInside = false
@@ -1105,10 +1141,15 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
     const identityQuaternion = new THREE.Quaternion()
     const opacities: number[] = new Array(items.length)
 
+    shimmerPhases = items.map((_, i) => shimmerPhase(i))
+    shimmerBaseScales = new Array(items.length)
+
     items.forEach((item, i) => {
       const matched = isMatched(item, matchedIds)
+      const baseScale = matched ? MATCHED_SCALE : 1
+      shimmerBaseScales[i] = baseScale
       positionVec.set(placed[i][0], placed[i][1], placed[i][2])
-      scaleVec.setScalar(matched ? MATCHED_SCALE : 1)
+      scaleVec.setScalar(baseScale)
       matrix.compose(positionVec, identityQuaternion, scaleVec)
       pointsMesh?.setMatrixAt(i, matrix)
       pickMesh?.setMatrixAt(i, matrix)
@@ -1250,6 +1291,18 @@ export function createScene(canvas: HTMLCanvasElement, callbacks: SceneCallbacks
       }
     }
     controls.update()
+
+    if (pointsMesh && isSimTheme(document.documentElement.dataset.theme) && !prefersReducedMotion()) {
+      const t = performance.now() / 1000
+      for (let i = 0; i < placed.length; i++) {
+        const s = shimmerScale(shimmerPhases[i], t) * shimmerBaseScales[i]
+        shimmerPosition.set(placed[i][0], placed[i][1], placed[i][2])
+        shimmerScaleVec.setScalar(s)
+        shimmerMatrix.compose(shimmerPosition, shimmerQuaternion, shimmerScaleVec)
+        pointsMesh.setMatrixAt(i, shimmerMatrix)
+      }
+      pointsMesh.instanceMatrix.needsUpdate = true
+    }
 
     // Hover is resolved in the loop rather than on the event: the camera keeps
     // moving under a still pointer, so what's beneath it changes without one.

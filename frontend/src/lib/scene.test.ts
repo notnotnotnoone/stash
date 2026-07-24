@@ -25,6 +25,9 @@ import {
   itemOpacity,
   minimumSpanningTreeLinks,
   resolveToken,
+  SHIMMER_AMPLITUDE,
+  shimmerPhase,
+  shimmerScale,
   type ProjectorItem,
 } from "@/lib/scene"
 
@@ -490,5 +493,39 @@ describe("isSimTheme", () => {
     expect(isSimTheme(undefined)).toBe(false)
     expect(isSimTheme(null)).toBe(false)
     expect(isSimTheme("")).toBe(false)
+  })
+})
+
+describe("shimmerPhase", () => {
+  it("is zero for the first orb", () => {
+    expect(shimmerPhase(0)).toBe(0)
+  })
+
+  it("gives different orbs different phases", () => {
+    expect(shimmerPhase(1)).not.toBeCloseTo(shimmerPhase(2))
+  })
+
+  it("always returns a value in [0, 2π)", () => {
+    for (const i of [0, 1, 5, 100, 1999]) {
+      const phase = shimmerPhase(i)
+      expect(phase).toBeGreaterThanOrEqual(0)
+      expect(phase).toBeLessThan(2 * Math.PI)
+    }
+  })
+})
+
+describe("shimmerScale", () => {
+  it("is 1 at phase 0, time 0 (sin(0) = 0)", () => {
+    expect(shimmerScale(0, 0)).toBe(1)
+  })
+
+  it("stays within the fixed low-amplitude band regardless of phase or time", () => {
+    for (const phase of [0, 1, 3, 6]) {
+      for (const t of [0, 0.5, 10, 137]) {
+        const scale = shimmerScale(phase, t)
+        expect(scale).toBeGreaterThanOrEqual(1 - SHIMMER_AMPLITUDE)
+        expect(scale).toBeLessThanOrEqual(1 + SHIMMER_AMPLITUDE)
+      }
+    }
   })
 })
