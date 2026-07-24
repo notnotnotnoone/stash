@@ -116,6 +116,18 @@ export function Projector({
     <div style={{ position: "relative", width: "100%", height: "100%", background: "var(--bg)" }}>
       <canvas ref={canvasRef} style={{ display: "block", width: "100%", height: "100%" }} />
 
+      {theme === "sim" && (
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            pointerEvents: "none",
+            background:
+              "radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,0.6) 100%)",
+          }}
+        />
+      )}
+
       {items.length === 0 && (
         <div
           style={{
