@@ -329,6 +329,46 @@ def _delete_box_rows(conn: sqlite3.Connection, box_id: str) -> None:
     conn.execute("DELETE FROM items WHERE box_id = ?", (box_id,))
 
 
+def save_box_with_embeddings(
+    box_id: str,
+    location: str,
+    items: list[dict],
+    embeddings: dict[str, list[float]],
+    location_photo: str | None = None,
+    contents_photo: str | None = None,
+) -> dict:
+    """Insert or replace all items for a given box_id using pre-computed embeddings.
+    
+    embeddings: dict mapping "{box_id}:{item_name}" to the pre-computed vector.
+    
+    Returns {"saved": N, "box_id": box_id} where N is item count.
+    """
+    for item in items:
+        validate_item(item)
+
+    conn = connect()
+    try:
+        _delete_box_rows(conn, box_id)
+
+        loc_photo = location_photo or None
+        con_photo = contents_photo or None
+
+        for item in items:
+            key = f"{box_id}:{item['name']}"
+            if key not in embeddings:
+                raise ValueError(f"No pre-computed embedding for {key}")
+            vector = embeddings[key]
+            _insert_item_row(conn, box_id, location, loc_photo, con_photo, item, vector)
+
+        conn.commit()
+        return {"saved": len(items), "box_id": box_id}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def save_box(
     box_id: str,
     location: str,

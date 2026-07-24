@@ -1,3 +1,4 @@
+import os
 import yaml
 from pathlib import Path
 
@@ -17,9 +18,19 @@ def load() -> dict:
 
 
 def get(key: str, default: str | None = None) -> str:
+    """Get config value from config.yaml or environment variable.
+    
+    Environment variables take precedence over config.yaml.
+    """
+    # Check environment first
+    env_val = os.environ.get(key)
+    if env_val:
+        return env_val
+    
+    # Fall back to config.yaml
     value = load().get(key)
     if not value:
         if default is not None:
             return default
-        raise RuntimeError(f"Missing '{key}' in config.yaml")
+        raise RuntimeError(f"Missing '{key}' in config.yaml or environment")
     return value

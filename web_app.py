@@ -99,6 +99,31 @@ async def startup():
         demo_seed.main()
         logger.info("Demo data seeded successfully")
 
+    # Auto-build frontend if missing
+    frontend_dist = BASE_DIR / "frontend" / "dist"
+    frontend_src = BASE_DIR / "frontend" / "src"
+    if not frontend_dist.exists() and frontend_src.exists():
+        logger.info("Frontend not built, building now...")
+        import subprocess
+        try:
+            subprocess.run(
+                ["npm", "install"],
+                cwd=BASE_DIR / "frontend",
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                ["npm", "run", "build"],
+                cwd=BASE_DIR / "frontend",
+                check=True,
+                capture_output=True,
+            )
+            logger.info("Frontend built successfully")
+        except subprocess.CalledProcessError as e:
+            logger.error(f"Frontend build failed: {e.stderr.decode()}")
+        except FileNotFoundError:
+            logger.error("npm not found. Install Node.js to build the frontend.")
+
     if _ENABLE_STARTUP_WARMUP:
         def _warm_up_projection():
             try:
@@ -111,11 +136,29 @@ async def startup():
 
         threading.Thread(target=_warm_up_projection, daemon=True, name="projection-warmup").start()
 
+    # Auto-open browser
+    def _open_browser():
+        import time
+        time.sleep(1.5)  # Wait for server to start
+        import webbrowser
+        webbrowser.open("http://localhost:47821")
+    
+    threading.Thread(target=_open_browser, daemon=True, name="browser-open").start()
+
 # Mount static and photos directories
 app.mount("/static", StaticFiles(directory="static"), name="static")
 app.mount("/photos", StaticFiles(directory="photos"), name="photos")
 
-router = FlexRouter(cfg("flexrouter_config"))
+# Initialize FlexRouter (optional for demo mode)
+router = None
+try:
+    flexrouter_config = cfg("flexrouter_config", default=None)
+    if flexrouter_config:
+        router = FlexRouter(flexrouter_config)
+    else:
+        logger.warning("No flexrouter_config provided. LLM features disabled.")
+except Exception as e:
+    logger.warning(f"FlexRouter initialization failed: {e}. LLM features disabled.")
 
 SYSTEM_PROMPT = (
     "You are an inventory assistant for Stash, a catalogue of physical storage boxes.\n"
@@ -910,6 +953,14 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
                 if not allowed:
                     yield _sse_frame({"type": "failed", "error": message})
                     return
+
+            # Check if LLM is configured
+            if router is None:
+                yield _sse_frame({
+                    "type": "failed",
+                    "error": "LLM features not configured. Set FLEXROUTER_CONFIG environment variable or add flexrouter_config to config.yaml to enable AI chat."
+                })
+                return
 
             pipeline = []
 

@@ -3,18 +3,47 @@
 Personal AI inventory for storage boxes. Catalog what's in each box with Claude Desktop; query
 it through a 3D map of your inventory in a web app.
 
-## Setup
+## Quick Start
+
+One command to try it out:
+
+```bash
+uv run web_app.py
+```
+
+This will:
+- Auto-seed demo inventory data (no API key needed)
+- Auto-build the frontend if needed
+- Open your browser to http://localhost:47821
+
+Start asking questions like "do I have a power bank?" or "camping gear" immediately.
+
+**Note**: The demo shows the 3D map and inventory browsing. To enable AI chat (asking questions in natural language), set these environment variables:
+- `OPENAI_API_KEY`: Your OpenAI API key (for embeddings)
+- `FLEXROUTER_CONFIG`: Path to your FlexRouter config file (for LLM reasoning)
+
+Or create a `config.yaml` file (see Setup below).
+
+## Full Setup
+
+For full functionality (ingestion, custom data, AI chat):
 
 ```bash
 uv sync
 ```
 
-Create `config.yaml` (gitignored) at the repo root with your OpenAI key and FlexRouter config
-path — the app reads both from there, not from environment variables:
+Create `config.yaml` (gitignored) at the repo root:
 
 ```yaml
 openai_api_key: sk-...
-flexrouter_config: <path-to-your-flexrouter-config>/flexrouter.yaml
+flexrouter_config: /path/to/your/flexrouter.yaml
+```
+
+Or use environment variables (they take precedence):
+
+```bash
+export OPENAI_API_KEY=sk-...
+export FLEXROUTER_CONFIG=/path/to/your/flexrouter.yaml
 ```
 
 Registering the MCP server below is optional — ingestion (see below) now goes through the web
@@ -71,10 +100,6 @@ chat panel (multi-turn — it's a conversation, not a single yes/no query) and i
 draws lines to whatever made the token-budget fill, and types the answer in. A 3-state segmented
 control in the topbar switches between Light (default), Dark, and Simulation — a third,
 purely-cosmetic theme with an endless glowing floor grid and a bloom-lit point cloud.
-
-**First run**: If the database is empty, the app automatically seeds demo data (a sample inventory
-of storage boxes) so you can explore the UI immediately. Just start asking questions like "do I
-have a power bank?" or "camping gear".
 
 Re-run `npm run build` after changing anything under `frontend/` — `web_app.py` serves
 whatever is in `frontend/dist` and does not rebuild it for you. If `frontend/dist` doesn't

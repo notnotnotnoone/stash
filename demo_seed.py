@@ -2,13 +2,18 @@
 
 Deletes stash.db first — this is disposable demo data, not something to
 migrate. Re-run any time you want a clean slate.
+
+Uses pre-computed embeddings from demo_embeddings.json so no OpenAI API key
+is needed to seed the demo.
 """
 
+import json
 from pathlib import Path
 
 import stash.db as db
 
 DB_FILE = Path(__file__).parent / "stash.db"
+EMBEDDINGS_FILE = Path(__file__).parent / "demo_embeddings.json"
 
 BOXES = [
     {
@@ -278,15 +283,33 @@ def main():
     print("Initializing DB...")
     db.init_db()
 
+    # Load pre-computed embeddings
+    if not EMBEDDINGS_FILE.exists():
+        raise RuntimeError(
+            f"Missing {EMBEDDINGS_FILE}. Run: python generate_demo_embeddings.py"
+        )
+    
+    with open(EMBEDDINGS_FILE) as f:
+        embeddings = json.load(f)
+    
+    print(f"Loaded {len(embeddings)} pre-computed embeddings")
+
     for box in BOXES:
         tag_summary = sorted({t["tag"] for item in box["items"] for t in item["tags"]})
         print(f"Seeding {box['box_id']} ({len(box['items'])} items) — tags: {', '.join(tag_summary)}")
-
-    result = db.seed_boxes(BOXES)
+        
+        db.save_box_with_embeddings(
+            box_id=box["box_id"],
+            location=box["location"],
+            items=box["items"],
+            embeddings=embeddings,
+        )
+    
+    result = db.counts()
     print(f"\nSaved {result['items']} items across {result['boxes']} boxes.")
 
-    print("\nDone. Run: python web_app.py")
-    print("Then open: http://localhost:8000")
+    print("\nDone. Run: uv run web_app.py")
+    print("Then open: http://localhost:47821")
     print("\nTry searching:")
     print("  - do I have a power bank")
     print("  - camping gear")

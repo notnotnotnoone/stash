@@ -1,6 +1,15 @@
+# Stash configuration
+# You can use this file OR environment variables (env vars take precedence)
+
+# OpenAI API key for embeddings (optional for demo mode)
+# Can also be set via: export OPENAI_API_KEY=sk-...
 openai_api_key: sk-your-key-here
-flexrouter_config: C:/path/to/your/flexrouter.yaml
+
+# FlexRouter config for LLM reasoning (optional for demo mode)
+# Can also be set via: export FLEXROUTER_CONFIG=/path/to/flexrouter.yaml
+flexrouter_config: /path/to/your/flexrouter.yaml
 
 # Optional: enable demo mode with rate limiting (10 queries/hour, 50 queries/day per IP)
 # When enabled, the app auto-seeds demo data on first run and enforces rate limits on /chat
+# Can also be set via: export DEMO_MODE=true
 demo_mode: false
