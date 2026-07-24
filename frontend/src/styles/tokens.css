@@ -201,14 +201,14 @@
   --txt-dim:    #6E7280;
   --txt-bright: #FFFFFF;
 
-  /* Muted jewel tones — still colorful but dark and restrained.
+  /* Subtle, very dark colors — barely above the background.
    * Everything below (grid, MST lines, background, query marker) is
    * deliberately desaturated toward neutral. */
-  --box-1:      #1e40af;
-  --box-2:      #0d7a66;
-  --box-3:      #b45309;
-  --box-4:      #6b21a8;
-  --box-5:      #0369a1;
+  --box-1:      #1e3a8a;
+  --box-2:      #064e3b;
+  --box-3:      #78350f;
+  --box-4:      #4c1d95;
+  --box-5:      #0c4a6e;
 
   --hit:        #22D3A5;
   --miss:       #FF5A6E;
