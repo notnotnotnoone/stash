@@ -26,7 +26,7 @@ from typing import Literal
 
 import numpy as np
 import tiktoken
-from fastapi import FastAPI, File, Form, UploadFile, Query
+from fastapi import FastAPI, File, Form, UploadFile, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -93,6 +93,11 @@ async def startup():
     Path("photos").mkdir(exist_ok=True)
     INBOX_DIR.mkdir(exist_ok=True)
     stash.db.init_db()
+
+    if stash.db.is_empty():
+        logger.info("Empty database detected, seeding demo data...")
+        demo_seed.main()
+        logger.info("Demo data seeded successfully")
 
     if _ENABLE_STARTUP_WARMUP:
         def _warm_up_projection():
@@ -860,7 +865,7 @@ def get_items() -> JSONResponse:
 
 
 @app.post("/chat")
-async def chat(body: ChatRequest) -> StreamingResponse:
+async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
     """Embed the latest message, fill the token budget, reason over the whole conversation,
     but now streamed: retry-attempt progress and the answer text arrive as separate SSE frames
     instead of one blocking JSON body. See
@@ -896,6 +901,15 @@ async def chat(body: ChatRequest) -> StreamingResponse:
             if not query:
                 yield _sse_frame(_blank_done_event("Please enter a question."))
                 return
+
+            # Rate limiting for demo mode
+            demo_mode = cfg("demo_mode", default="false").lower() == "true"
+            if demo_mode:
+                client_ip = request.client.host if request.client else "unknown"
+                allowed, message = stash.db.check_rate_limit(client_ip)
+                if not allowed:
+                    yield _sse_frame({"type": "failed", "error": message})
+                    return
 
             pipeline = []
 
@@ -1143,6 +1157,11 @@ async def chat(body: ChatRequest) -> StreamingResponse:
             photo_path = filled[0].get("location_photo")
             if photo_path and Path(BASE_DIR / photo_path).exists():
                 location_photo = photo_path
+
+            # Record usage for rate limiting in demo mode
+            if demo_mode:
+                client_ip = request.client.host if request.client else "unknown"
+                stash.db.record_usage(client_ip)
 
             yield _sse_frame({
                 "type": "done",

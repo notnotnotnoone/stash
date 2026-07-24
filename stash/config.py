@@ -8,13 +8,18 @@ _cache: dict | None = None
 def load() -> dict:
     global _cache
     if _cache is None:
-        with open(_CONFIG_PATH) as f:
-            _cache = yaml.safe_load(f)
+        if not _CONFIG_PATH.exists():
+            _cache = {}
+        else:
+            with open(_CONFIG_PATH) as f:
+                _cache = yaml.safe_load(f) or {}
     return _cache
 
 
-def get(key: str) -> str:
+def get(key: str, default: str | None = None) -> str:
     value = load().get(key)
     if not value:
+        if default is not None:
+            return default
         raise RuntimeError(f"Missing '{key}' in config.yaml")
     return value

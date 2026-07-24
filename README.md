@@ -72,9 +72,25 @@ draws lines to whatever made the token-budget fill, and types the answer in. A 3
 control in the topbar switches between Light (default), Dark, and Simulation — a third,
 purely-cosmetic theme with an endless glowing floor grid and a bloom-lit point cloud.
 
+**First run**: If the database is empty, the app automatically seeds demo data (a sample inventory
+of storage boxes) so you can explore the UI immediately. Just start asking questions like "do I
+have a power bank?" or "camping gear".
+
 Re-run `npm run build` after changing anything under `frontend/` — `web_app.py` serves
 whatever is in `frontend/dist` and does not rebuild it for you. If `frontend/dist` doesn't
 exist yet, the backend still boots (API-only, no `/`).
+
+### Demo mode
+
+To share the app with others using your API keys (with rate limiting to prevent abuse), add
+`demo_mode: true` to your `config.yaml`:
+
+```yaml
+demo_mode: true
+```
+
+When enabled, the app enforces per-IP rate limits on the `/chat` endpoint: 10 queries per hour
+and 50 queries per day. This lets you demo the app without giving away unrestricted API access.
 
 ### Frontend development
 

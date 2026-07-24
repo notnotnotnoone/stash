@@ -85,6 +85,15 @@ def init_db() -> None:
 
             CREATE VIRTUAL TABLE IF NOT EXISTS item_embeddings
               USING vec0(embedding FLOAT[1536]);
+
+            CREATE TABLE IF NOT EXISTS rate_limits (
+              ip             TEXT NOT NULL,
+              hour_bucket    INTEGER NOT NULL,
+              day_bucket     INTEGER NOT NULL,
+              hour_count     INTEGER NOT NULL DEFAULT 0,
+              day_count      INTEGER NOT NULL DEFAULT 0,
+              PRIMARY KEY (ip, hour_bucket, day_bucket)
+            );
         """)
 
         cols = {r[1] for r in conn.execute("PRAGMA table_info(items)")}
@@ -106,6 +115,68 @@ def init_db() -> None:
             count = _estimate_line_tokens(row["name"], row["box_id"], row["location"], tags, attributes)
             conn.execute("UPDATE items SET token_count = ? WHERE id = ?", (count, row["id"]))
 
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def is_empty() -> bool:
+    """Return True if the items table has no rows."""
+    conn = connect()
+    try:
+        row = conn.execute("SELECT COUNT(*) as cnt FROM items").fetchone()
+        return row["cnt"] == 0
+    finally:
+        conn.close()
+
+
+RATE_LIMIT_HOUR = 10
+RATE_LIMIT_DAY = 50
+
+
+def check_rate_limit(ip: str) -> tuple[bool, str]:
+    """Check if an IP is within rate limits. Returns (allowed, message)."""
+    import time
+    conn = connect()
+    try:
+        now = int(time.time())
+        hour_bucket = now // 3600
+        day_bucket = now // 86400
+        
+        row = conn.execute(
+            "SELECT hour_count, day_count FROM rate_limits WHERE ip = ? AND hour_bucket = ? AND day_bucket = ?",
+            (ip, hour_bucket, day_bucket)
+        ).fetchone()
+        
+        hour_count = row["hour_count"] if row else 0
+        day_count = row["day_count"] if row else 0
+        
+        if hour_count >= RATE_LIMIT_HOUR:
+            return False, f"Hourly limit reached ({RATE_LIMIT_HOUR} queries/hour). Try again later."
+        if day_count >= RATE_LIMIT_DAY:
+            return False, f"Daily limit reached ({RATE_LIMIT_DAY} queries/day). Try again tomorrow."
+        
+        return True, ""
+    finally:
+        conn.close()
+
+
+def record_usage(ip: str) -> None:
+    """Record one query usage for an IP."""
+    import time
+    conn = connect()
+    try:
+        now = int(time.time())
+        hour_bucket = now // 3600
+        day_bucket = now // 86400
+        
+        conn.execute("""
+            INSERT INTO rate_limits (ip, hour_bucket, day_bucket, hour_count, day_count)
+            VALUES (?, ?, ?, 1, 1)
+            ON CONFLICT(ip, hour_bucket, day_bucket) DO UPDATE SET
+                hour_count = hour_count + 1,
+                day_count = day_count + 1
+        """, (ip, hour_bucket, day_bucket))
         conn.commit()
     finally:
         conn.close()
