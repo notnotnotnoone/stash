@@ -15,7 +15,7 @@ turn embeds and fills only the latest user message; prior turns ride along witho
 keeping token cost roughly linear in turn count. The LLM answer is open-ended, but still grounded:
 it must name a specific item candidate to claim the user owns something.
 
-Every surprising decision below is sourced from [`OVERHAUL_PLAN.md`](../OVERHAUL_PLAN.md) (which
+Every surprising decision below is sourced from [`OVERHAUL_PLAN.md`](agents/OVERHAUL_PLAN.md) (which
 records the measurements that drove them), the pinned contract at
 [`.superpowers/sdd/v3-contract.md`](../.superpowers/sdd/v3-contract.md), or code comments. Where
 the code and the plan disagree, this document follows the code and says so.

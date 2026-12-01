@@ -100,7 +100,7 @@ def init_db() -> None:
         if "category" in cols:
             raise RuntimeError(
                 "stash.db uses the old v1 schema (has 'category'). This is demo data — "
-                "delete stash.db and re-run demo_seed.py."
+                "delete stash.db and re-run python -m demo.demo_seed."
             )
 
         if "token_count" not in cols:

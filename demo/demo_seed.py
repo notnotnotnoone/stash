@@ -12,7 +12,7 @@ from pathlib import Path
 
 import stash.db as db
 
-DB_FILE = Path(__file__).parent / "stash.db"
+DB_FILE = Path(__file__).resolve().parent.parent / "stash.db"
 EMBEDDINGS_FILE = Path(__file__).parent / "demo_embeddings.json"
 
 BOXES = [
@@ -286,7 +286,7 @@ def main():
     # Load pre-computed embeddings
     if not EMBEDDINGS_FILE.exists():
         raise RuntimeError(
-            f"Missing {EMBEDDINGS_FILE}. Run: python generate_demo_embeddings.py"
+            f"Missing {EMBEDDINGS_FILE}. Run: python -m demo.generate_demo_embeddings"
         )
     
     with open(EMBEDDINGS_FILE) as f:

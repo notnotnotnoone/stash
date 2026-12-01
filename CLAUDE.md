@@ -1,8 +1,8 @@
 # Stash — instructions for Claude
 IF NOT HAVING A CONVERSATION\BACK AND FORTH WITH THE USER, USE THE /CAVEMAN SKILL. 
-## Check ANTI_CREEP.md before proposing or building new scope
+## Check docs/agents/ANTI_CREEP.md before proposing or building new scope
 
-`ANTI_CREEP.md` at the repo root is a hard boundary, not a suggestion — it exists because this
+`docs/agents/ANTI_CREEP.md` is a hard boundary, not a suggestion — it exists because this
 project's owner builds agentic frameworks professionally, and that mindset produces unasked-for
 infrastructure on personal projects. Before proposing a new feature, a new endpoint, a new
 service, or any design doc, read `ANTI_CREEP.md` and run its four-question test. If a feature
@@ -25,7 +25,7 @@ let that repeat. If you're mid-way through a larger change and updating the docs
 documenting something twice (e.g. a contract that's about to change again), it's fine to defer
 — but say so explicitly and note what's stale and why, rather than leaving it silently wrong.
 
-`OVERHAUL_PLAN.md` is treated as a historical record of the v2 rewrite's measurements and
+`docs/agents/OVERHAUL_PLAN.md` is treated as a historical record of the v2 rewrite's measurements and
 decisions, not a living doc — don't feel obligated to keep it current, but don't let it
 contradict `README.md`/`ARCHITECTURE.md` either.
 

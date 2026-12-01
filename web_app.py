@@ -33,9 +33,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse, FileRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-import demo_seed
-import demo_seed_large
-import demo_seed_mega
+from demo import demo_seed, demo_seed_large, demo_seed_mega
 import stash.db
 from stash.db import connect
 from stash.config import get as cfg
@@ -840,7 +838,7 @@ def save_items(body: SaveItemsRequest) -> JSONResponse:
 def ingestion_prompt() -> Response:
     """Serves INGESTION_PROMPT.md's fenced prompt block as plain text, so the
     frontend's Copy button doesn't duplicate the prompt text at build time."""
-    path = BASE_DIR / "INGESTION_PROMPT.md"
+    path = BASE_DIR / "docs" / "INGESTION_PROMPT.md"
     text = path.read_text(encoding="utf-8")
     fence_start = text.find("```\n")
     fence_end = text.find("```", fence_start + 4)

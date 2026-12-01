@@ -7,7 +7,7 @@ so users don't need an OpenAI API key to try the demo.
 import json
 from pathlib import Path
 
-import demo_seed
+from demo import demo_seed
 import stash.db as db
 
 OUTPUT_FILE = Path(__file__).parent / "demo_embeddings.json"

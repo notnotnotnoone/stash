@@ -13,7 +13,7 @@ embedding 和填充；之前的对话记录直接传过去，不重新处理，�
 LLM 的答案是开放式的，但仍然要脚踏实地：要声称用户有什么东西，必须指名说出一件真实存在的
 候选物品。
 
-下文中每一个看似出人意料的决定，都能在 [`OVERHAUL_PLAN.md`](../OVERHAUL_PLAN.md)（记录了
+下文中每一个看似出人意料的决定，都能在 [`OVERHAUL_PLAN.md`](agents/OVERHAUL_PLAN.md)（记录了
 驱动这些决定的测量数据）、固定契约 [`.superpowers/sdd/v3-contract.md`](../.superpowers/sdd/v3-contract.md)，
 或代码注释中找到出处。当代码和计划有分歧时，本文档以代码为准，并会注明。
 

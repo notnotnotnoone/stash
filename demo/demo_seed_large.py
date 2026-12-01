@@ -13,7 +13,7 @@ from pathlib import Path
 
 import stash.db as db
 
-DB_FILE = Path(__file__).parent / "stash.db"
+DB_FILE = Path(__file__).resolve().parent.parent / "stash.db"
 
 BOXES = [
     # Tools & Hardware (SHED)
