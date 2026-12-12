@@ -14,15 +14,7 @@ uv run web_app.py
 
 That's it. It auto-seeds demo inventory, builds the frontend if needed, and opens `http://localhost:47821`. **No API key needed** to browse the 3D map — keys are only for AI chat and adding your own boxes.
 
-## Demo
-
-| Light | Dark |
-|---|---|
-| ![3D inventory map, light theme](docs/demo-map-light.png) | ![3D inventory map, dark theme](docs/demo-map-dark.png) |
-
-![Simulation theme with glowing grid](docs/demo-sim.gif)
-
-![Upload flow: photos in, items JSON out](docs/demo-upload.png)
+![3D inventory map with 23 demo items across 5 boxes](docs/demo-map-light.png)
 
 ## Why it's different
 
@@ -118,6 +110,8 @@ To catalog a box, open `http://localhost:47821/?upload=1` (once the app is runni
 The upload page never calls an AI itself — steps 2 and 3 (the actual vision analysis) always
 happen in your chatbot of choice; the page only handles the file drop and the final save.
 
+![Upload flow: photos in, items JSON out](docs/demo-upload.png)
+
 ## Query
 
 The query UI is a Vite/React frontend served by the same FastAPI process as the API. Build it
@@ -137,6 +131,10 @@ chat panel (multi-turn — it's a conversation, not a single yes/no query) and i
 draws lines to whatever made the token-budget fill, and types the answer in. A 3-state segmented
 control in the topbar switches between Light (default), Dark, and Simulation — a third,
 purely-cosmetic theme with an endless glowing floor grid and a bloom-lit point cloud.
+
+![3D inventory map, dark theme](docs/demo-map-dark.png)
+
+![Simulation theme: rotating the glowing grid (8 frames, 0.5s each)](docs/demo-sim.gif)
 
 Re-run `npm run build` after changing anything under `frontend/` — `web_app.py` serves
 whatever is in `frontend/dist` and does not rebuild it for you. If `frontend/dist` doesn't

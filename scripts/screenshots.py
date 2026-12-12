@@ -67,10 +67,18 @@ def main():
 
             page.click('[title="Simulation theme"]')
             page.wait_for_timeout(2500)
+            # Rotation GIF: drag the orbit camera a little between frames so the
+            # 3D actually moves. 8 frames @ 500ms = slow and choppy on purpose.
+            box = page.locator("canvas").bounding_box()
+            cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
             frames = []
-            for _ in range(16):
+            page.mouse.move(cx, cy)
+            page.mouse.down()
+            for i in range(8):
+                page.mouse.move(cx + (i + 1) * 90, cy - (i + 1) * 12, steps=6)
+                page.wait_for_timeout(400)
                 frames.append(page.screenshot())
-                page.wait_for_timeout(200)
+            page.mouse.up()
             print("sim frames OK", flush=True)
 
             page.goto(BASE + "/?upload=1", wait_until="networkidle", timeout=60000)
@@ -79,7 +87,8 @@ def main():
             print("upload OK", flush=True)
             browser.close()
 
-        # Assemble GIF from sim frames
+        # Assemble GIF from rotation frames (slow + choppy on purpose:
+        # 8 frames x 500ms = 4s loop), 720px wide to bound size.
         from PIL import Image
         import io
 
@@ -88,13 +97,11 @@ def main():
             img = Image.open(io.BytesIO(raw)).convert("RGB")
             img = img.resize((720, 450))
             imgs.append(img)
-        # keep every 2nd frame to bound size
-        gif_frames = imgs[::2]
-        gif_frames[0].save(
+        imgs[0].save(
             DOCS / "demo-sim.gif",
             save_all=True,
-            append_images=gif_frames[1:],
-            duration=250,
+            append_images=imgs[1:],
+            duration=500,
             loop=0,
             optimize=True,
         )
