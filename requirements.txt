@@ -4,6 +4,7 @@ mcp
 fastapi
 uvicorn
 pyyaml
+tiktoken
 numpy
 scikit-learn
 umap-learn
