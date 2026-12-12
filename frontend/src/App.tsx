@@ -338,6 +338,8 @@ export function App() {
           onToggle={() => setInspectorOpen((open) => !open)}
         />
       </footer>
+
+      <span className="watermark">bring your own LLM · local or cloud</span>
     </div>
   );
 }

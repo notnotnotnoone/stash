@@ -1,22 +1,40 @@
 # Stash configuration
 # You can use this file OR environment variables (env vars take precedence)
 
-# Groq API key for LLM reasoning (free tier: 6k tokens/minute)
+# --- LLM (chat reasoning): any OpenAI-compatible endpoint ---
+# Option A (easiest, local, $0, no signup): Ollama
+#   1. Install https://ollama.com, then: ollama pull llama3.1 && ollama serve
+#   2. Uncomment:
+# llm_base_url: http://localhost:11434/v1
+# llm_api_key: ollama
+# llm_model: llama3.1
+# Or via env: LLM_BASE_URL / LLM_API_KEY / LLM_MODEL
+
+# Option B (free cloud): Groq (free tier: 6k tokens/minute)
 # Get yours at: https://console.groq.com
 # Can also be set via: export GROQ_API_KEY=gsk_...
 groq_api_key: gsk-your-groq-key-here
 
-# OpenAI API key for embeddings (only needed if adding your own inventory)
-# Not needed for demo mode (uses pre-computed embeddings)
-# Can also be set via: export OPENAI_API_KEY=sk-...
+# Option C: OpenAI or any other OpenAI-compatible provider
+# (OpenRouter, Together, Fireworks, etc. — just set base_url + key + model)
+# llm_base_url: https://openrouter.ai/api/v1
+# llm_api_key: sk-or-...
+# llm_model: meta-llama/llama-3.1-8b-instruct
+
+# --- Embeddings (only needed if adding your own inventory) ---
+# Not needed for demo mode (uses pre-computed embeddings).
+# Default model is text-embedding-3-small (1536-dim).
+# WARNING: item_embeddings is fixed at 1536 dims — if you switch to a model
+# with a different dimension (e.g. nomic-embed-text 768-dim), delete stash.db
+# and re-seed so everything is embedded with the same model.
+# Can also be set via: EMBEDDING_BASE_URL / EMBEDDING_API_KEY / EMBEDDING_MODEL
 openai_api_key: sk-your-openai-key-here
+# embedding_base_url: http://localhost:11434/v1
+# embedding_api_key: ollama
+# embedding_model: nomic-embed-text
 
-# Optional: FlexRouter for advanced multi-provider routing
-# If set, overrides groq_api_key and openai_api_key for LLM calls
-# Can also be set via: export FLEXROUTER_CONFIG=/path/to/flexrouter.yaml
-# flexrouter_config: /path/to/your/flexrouter.yaml
-
-# Optional: enable demo mode with rate limiting (10 queries/hour, 50 queries/day per IP)
-# When enabled, the app auto-seeds demo data on first run and enforces rate limits on /chat
-# Can also be set via: export DEMO_MODE=true
+# Optional: demo/hosted mode with per-browser rate limiting
+# (10 queries/hour, 50 queries/day per visitor cookie — falls back to IP).
+# Set HOSTED=true (or PORT) to bind 0.0.0.0 and serve the built frontend.
+# Can also be set via: export DEMO_MODE=true / HOSTED=true / PORT=8000
 demo_mode: false

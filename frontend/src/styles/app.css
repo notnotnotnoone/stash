@@ -175,3 +175,17 @@ body,
   background: var(--line);
   border-radius: var(--r-sm);
 }
+
+.watermark {
+  position: fixed;
+  bottom: 8px;
+  right: 12px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--txt-dim);
+  opacity: 0.35;
+  pointer-events: none;
+  z-index: 10;
+  letter-spacing: 0.04em;
+  user-select: none;
+}

@@ -37,6 +37,10 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         patch("stash.db.embed_batch", side_effect=_fake_embed_batch),
     ):
         with TestClient(web_app.app) as c:
+            # App startup auto-seeds an empty DB (web_app.startup -> demo_seed),
+            # so the tmp DB is never actually empty here. Clear it so tests
+            # that need a known state (empty vs seeded) control it themselves.
+            db_module.clear_all()
             yield c
 
 

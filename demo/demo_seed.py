@@ -276,9 +276,14 @@ BOXES = [
 
 
 def main():
-    if DB_FILE.exists():
-        print(f"Deleting existing {DB_FILE}...")
-        DB_FILE.unlink()
+    # Operate on the ACTIVE database (stash.db.DB_PATH), not the hardcoded file:
+    # the test suite repoints DB_PATH at a temp file, and the old code deleted
+    # the user's real stash.db in that case while seeding the temp one.
+    # CLI behavior is unchanged (default DB_PATH is this folder's stash.db).
+    target = Path(db.DB_PATH)
+    if target.exists():
+        print(f"Deleting existing {target}...")
+        target.unlink()
 
     print("Initializing DB...")
     db.init_db()

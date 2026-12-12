@@ -9,7 +9,6 @@ dependencies = [
     "fastapi",
     "uvicorn",
     "pyyaml",
-    "flexrouter",
     "numpy",
     "scipy",
     "scikit-learn",
@@ -24,10 +23,12 @@ dependencies = [
     "pynndescent>=0.6",
 ]
 
+# Optional: FlexRouter for advanced multi-provider routing (not required).
+# Code falls back to direct OpenAI-compatible LLM when it's absent.
+# Install separately if you want it:
+#   uv pip install -e ../../ai/flexrouter/router
+
 [dependency-groups]
 dev = [
     "pytest>=8.0",
 ]
-
-[tool.uv.sources]
-flexrouter = { path = "C:/projects/router-v3.1-ai-tier-overhaul", editable = true }

@@ -231,11 +231,34 @@ def validate_item(item: dict) -> None:
         _validate_confidence(attr["confidence"], f"attribute {attr['key']!r}")
 
 
+def _embedding_client():
+    """OpenAI-compatible embedding client. Supports local models (Ollama) via
+    embedding_base_url/EMBEDDING_BASE_URL. Defaults to OpenAI for backwards compat.
+
+    NOTE: item_embeddings is vec0(FLOAT[1536]). If you switch embedding_model to
+    one with a different dimension, delete stash.db and re-seed — mixed dims can't coexist.
+    """
+    import os
+    base_url = cfg("embedding_base_url", default=None) or os.environ.get("EMBEDDING_BASE_URL")
+    api_key = cfg("embedding_api_key", default=None) or os.environ.get("EMBEDDING_API_KEY")
+    if api_key:
+        if base_url:
+            return openai.OpenAI(api_key=api_key, base_url=base_url)
+        return openai.OpenAI(api_key=api_key)
+    # Legacy: openai_api_key / OPENAI_API_KEY
+    return openai.OpenAI(api_key=cfg("openai_api_key"))
+
+
+def _embedding_model() -> str:
+    import os
+    return cfg("embedding_model", default=None) or os.environ.get("EMBEDDING_MODEL") or "text-embedding-3-small"
+
+
 def embed(text: str) -> list[float]:
-    """Return a 1536-dim embedding via OpenAI text-embedding-3-small."""
-    client = openai.OpenAI(api_key=cfg("openai_api_key"))
+    """Return an embedding vector (default 1536-dim via text-embedding-3-small)."""
+    client = _embedding_client()
     response = client.embeddings.create(
-        model="text-embedding-3-small",
+        model=_embedding_model(),
         input=text,
     )
     return response.data[0].embedding
@@ -262,11 +285,12 @@ def embed_batch(
     """
     if not texts:
         return []
-    client = openai.OpenAI(api_key=cfg("openai_api_key"))
+    client = _embedding_client()
+    model = _embedding_model()
     vectors: list[list[float]] = []
     for i in range(0, len(texts), EMBED_BATCH_SIZE):
         chunk = texts[i : i + EMBED_BATCH_SIZE]
-        response = client.embeddings.create(model="text-embedding-3-small", input=chunk)
+        response = client.embeddings.create(model=model, input=chunk)
         vectors.extend(row.embedding for row in response.data)
         if on_progress is not None:
             on_progress(len(vectors), len(texts))

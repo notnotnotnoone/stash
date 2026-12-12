@@ -1,5 +1,5 @@
-"""Stash query web app — FastAPI server with token-budget fill, multi-turn chat, and
-FlexRouter reasoning.
+"""Stash query web app — FastAPI server with token-budget fill and multi-turn chat
+over any OpenAI-compatible LLM.
 
 v2 replaced top-k vector retrieval with a token-budget fill: rather than handing the model
 5 "nearest" candidates (a design that measurably buries the right answer — see budget_fill),
@@ -22,6 +22,7 @@ import shutil
 import struct
 import threading
 import time
+import uuid
 from collections import defaultdict
 from pathlib import Path
 from typing import Literal
@@ -40,24 +41,53 @@ from stash.config import get as cfg
 from stash.clustering import cluster_items
 from stash.projection import project_items, project_query
 
-# Optional: FlexRouter for advanced multi-provider routing
-try:
-    from flexrouter import (
-        AttemptEvent,
-        AttemptFailedEvent,
-        DeltaEvent,
-        DoneEvent,
-        FlexRouter,
-        RouterBusy,
-    )
-    HAS_FLEXROUTER = True
-except ImportError:
-    HAS_FLEXROUTER = False
-
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("stash.web_app")
 
 app = FastAPI(title="Stash")
+
+VISITOR_COOKIE = "stash_vid"
+HOSTED_ENV_VARS = ("PORT", "RENDER", "RAILWAY_ENVIRONMENT", "FLY_APP_NAME", "HOSTED")
+
+
+def is_hosted() -> bool:
+    """True when running on a host (Render/Railway/Fly/any PORT env) — disables
+    localhost-only behavior like auto-opening the browser."""
+    return any(os.environ.get(k) for k in HOSTED_ENV_VARS)
+
+
+def get_visitor_id(request: Request) -> str:
+    """Stable per-browser visitor ID for demo-mode rate limiting.
+
+    Prefers the stash_vid cookie (survives shared NAT / proxies where many
+    users share one IP). Falls back to X-Forwarded-For (first hop) then the
+    direct client IP. The middleware below sets the cookie when missing, so
+    by the second request this is stable.
+    """
+    cookie_vid = request.cookies.get(VISITOR_COOKIE)
+    if cookie_vid:
+        return f"cookie:{cookie_vid}"
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return f"ip:{forwarded.split(',')[0].strip()}"
+    if request.client:
+        return f"ip:{request.client.host}"
+    return "ip:unknown"
+
+
+@app.middleware("http")
+async def visitor_cookie_middleware(request: Request, call_next):
+    vid = request.cookies.get(VISITOR_COOKIE)
+    response = await call_next(request)
+    if not vid:
+        response.set_cookie(
+            VISITOR_COOKIE,
+            uuid.uuid4().hex,
+            max_age=365 * 24 * 3600,
+            httponly=True,
+            samesite="lax",
+        )
+    return response
 
 BASE_DIR = Path(__file__).parent
 INBOX_DIR = BASE_DIR / "inbox"
@@ -142,55 +172,52 @@ async def startup():
 
         threading.Thread(target=_warm_up_projection, daemon=True, name="projection-warmup").start()
 
-    # Auto-open browser
-    def _open_browser():
-        import time
-        time.sleep(1.5)  # Wait for server to start
-        import webbrowser
-        webbrowser.open("http://localhost:47821")
-    
-    threading.Thread(target=_open_browser, daemon=True, name="browser-open").start()
+    # NOTE: no auto-open browser here — every TestClient boot and every
+    # hosted deploy used to pop a tab, which once produced ~80 localhost tabs.
+    # Open http://localhost:47821 yourself like an adult.
 
 # Mount static and photos directories
 app.mount("/static", StaticFiles(directory="static"), name="static")
 app.mount("/photos", StaticFiles(directory="photos"), name="photos")
 
-# Initialize LLM client (supports Groq or OpenAI directly, or FlexRouter for advanced routing)
+# Initialize LLM client (any OpenAI-compatible endpoint: Ollama, Groq, OpenAI, ...).
+# Keys (any provider, including local Ollama at http://localhost:11434/v1):
+#   llm_base_url / LLM_BASE_URL, llm_api_key / LLM_API_KEY, llm_model / LLM_MODEL
+# Legacy keys still work: groq_api_key/GROQ_API_KEY, openai_api_key/OPENAI_API_KEY.
 llm_client = None
 llm_provider = None
+llm_model = None
 
-# Try FlexRouter first (if configured)
-if HAS_FLEXROUTER:
-    try:
-        flexrouter_config = cfg("flexrouter_config", default=None)
-        if flexrouter_config:
-            router = FlexRouter(flexrouter_config)
-            llm_client = router
-            llm_provider = "flexrouter"
-            logger.info("Using FlexRouter for LLM")
-    except Exception as e:
-        logger.warning(f"FlexRouter initialization failed: {e}")
+base_url = cfg("llm_base_url", default=None) or os.environ.get("LLM_BASE_URL")
+api_key = cfg("llm_api_key", default=None) or os.environ.get("LLM_API_KEY")
+model = cfg("llm_model", default=None) or os.environ.get("LLM_MODEL")
 
-# Fall back to direct Groq or OpenAI
-if llm_client is None:
-    groq_key = cfg("groq_api_key", default=None) or os.environ.get("GROQ_API_KEY")
-    openai_key = cfg("openai_api_key", default=None) or os.environ.get("OPENAI_API_KEY")
-    
-    if groq_key:
-        import openai
-        llm_client = openai.OpenAI(
-            api_key=groq_key,
-            base_url="https://api.groq.com/openai/v1",
-        )
-        llm_provider = "groq"
-        logger.info("Using Groq for LLM")
-    elif openai_key:
-        import openai
-        llm_client = openai.OpenAI(api_key=openai_key)
-        llm_provider = "openai"
-        logger.info("Using OpenAI for LLM")
-    else:
-        logger.warning("No LLM provider configured. AI chat disabled.")
+groq_key = cfg("groq_api_key", default=None) or os.environ.get("GROQ_API_KEY")
+openai_key = cfg("openai_api_key", default=None) or os.environ.get("OPENAI_API_KEY")
+
+if base_url and api_key:
+    import openai
+    llm_client = openai.OpenAI(api_key=api_key, base_url=base_url)
+    llm_provider = "custom"
+    llm_model = model or "default"
+    logger.info(f"Using custom OpenAI-compatible LLM at {base_url} (model={llm_model})")
+elif groq_key:
+    import openai
+    llm_client = openai.OpenAI(
+        api_key=groq_key,
+        base_url="https://api.groq.com/openai/v1",
+    )
+    llm_provider = "groq"
+    llm_model = "llama-3.3-70b-versatile"
+    logger.info("Using Groq for LLM")
+elif openai_key:
+    import openai
+    llm_client = openai.OpenAI(api_key=openai_key)
+    llm_provider = "openai"
+    llm_model = "gpt-4o-mini"
+    logger.info("Using OpenAI for LLM")
+else:
+    logger.warning("No LLM provider configured. AI chat disabled.")
 
 SYSTEM_PROMPT = (
     "You are an inventory assistant for Stash, a catalogue of physical storage boxes.\n"
@@ -575,19 +602,8 @@ def _inventory_ceiling() -> int:
 
 
 def _dynamic_token_budget(system_msg: dict, history_msgs: list[dict]) -> int:
-    """This turn's item-basket budget. For FlexRouter, uses actual capacity. For direct
-    Groq/OpenAI, uses a fixed budget (Groq's free tier is 6k TPM, so 4k is safe).
-    """
-    if llm_provider == "flexrouter":
-        try:
-            capacity = llm_client.remaining_capacity(tier="default")
-            tpm_remaining = min(v["tpm_remaining"] for v in capacity.values())
-            available = tpm_remaining - _history_tokens(system_msg, history_msgs) - RESERVED_REPLY_TOKENS
-            available = max(0, available)
-            return min(available, _inventory_ceiling())
-        except Exception as exc:
-            logger.warning("remaining_capacity unavailable (%s), using a fixed token budget", exc)
-    
+    """This turn's item-basket budget. Fixed budget (Groq's free tier is 6k TPM,
+    so 4k is safe) — the basket never exceeds the inventory ceiling anyway."""
     return FALLBACK_TOKEN_BUDGET
 
 
@@ -975,11 +991,11 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
                 yield _sse_frame(_blank_done_event("Please enter a question."))
                 return
 
-            # Rate limiting for demo mode
+            # Rate limiting for demo mode (per-browser cookie, fallback to IP)
             demo_mode = cfg("demo_mode", default="false").lower() == "true"
             if demo_mode:
-                client_ip = request.client.host if request.client else "unknown"
-                allowed, message = stash.db.check_rate_limit(client_ip)
+                visitor = get_visitor_id(request)
+                allowed, message = stash.db.check_rate_limit(visitor)
                 if not allowed:
                     yield _sse_frame({"type": "failed", "error": message})
                     return
@@ -988,7 +1004,7 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
             if llm_client is None:
                 yield _sse_frame({
                     "type": "failed",
-                    "error": "LLM features not configured. Set GROQ_API_KEY environment variable or add groq_api_key to config.yaml to enable AI chat."
+                    "error": "LLM features not configured. Set LLM_BASE_URL + LLM_API_KEY + LLM_MODEL (any OpenAI-compatible endpoint, e.g. Ollama at http://localhost:11434/v1), or GROQ_API_KEY / OPENAI_API_KEY in config.yaml to enable AI chat."
                 })
                 return
 
@@ -1135,12 +1151,13 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
             model_detail = "unknown"
 
             async def _stream_direct(messages):
-                """Stream from direct OpenAI/Groq API."""
+                """Stream from the configured OpenAI-compatible API."""
                 nonlocal model_detail
                 try:
+                    chat_model = llm_model or "gpt-4o-mini"
                     stream = await asyncio.to_thread(
                         lambda: llm_client.chat.completions.create(
-                            model="llama-3.3-70b-versatile" if llm_provider == "groq" else "gpt-4o-mini",
+                            model=chat_model,
                             messages=messages,
                             stream=True,
                         )
@@ -1149,47 +1166,13 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
                         if chunk.choices and chunk.choices[0].delta.content:
                             answer_parts.append(chunk.choices[0].delta.content)
                             yield _sse_frame({"type": "delta", "text": chunk.choices[0].delta.content})
-                    model_detail = "llama-3.3-70b-versatile" if llm_provider == "groq" else "gpt-4o-mini"
+                    model_detail = chat_model
                 except Exception as e:
                     raise
 
-            async def _stream_flexrouter(messages):
-                """Stream from FlexRouter."""
-                nonlocal model_detail
-                async for event in llm_client.agenerate_stream(messages=messages, tier="default"):
-                    if isinstance(event, AttemptEvent):
-                        yield _sse_frame({
-                            "type": "attempt",
-                            "attempt": event.attempt,
-                            "max_attempts": event.max_attempts,
-                            "provider": event.provider,
-                            "model": event.model,
-                        })
-                    elif isinstance(event, AttemptFailedEvent):
-                        yield _sse_frame({
-                            "type": "attempt_failed",
-                            "attempt": event.attempt,
-                            "max_attempts": event.max_attempts,
-                            "provider": event.provider,
-                            "model": event.model,
-                            "reason": event.reason,
-                        })
-                    elif isinstance(event, DeltaEvent):
-                        answer_parts.append(event.text)
-                        yield _sse_frame({"type": "delta", "text": event.text})
-                    elif isinstance(event, DoneEvent):
-                        model_detail = (
-                            event.result.get("model", "unknown")
-                            if isinstance(event.result, dict) else "unknown"
-                        )
-
             try:
-                if llm_provider == "flexrouter":
-                    async for frame in _stream_flexrouter(llm_messages):
-                        yield frame
-                else:
-                    async for frame in _stream_direct(llm_messages):
-                        yield frame
+                async for frame in _stream_direct(llm_messages):
+                    yield frame
             except Exception as exc:
                 async for frame in _fail(exc, "LLM call failed for query %r", query):
                     yield frame
@@ -1208,20 +1191,14 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
                     "content": CLASSIFY_PROMPT.format(candidates=candidate_lines, answer=answer),
                 }]
                 
-                if llm_provider == "flexrouter":
-                    classify_response = await llm_client.agenerate(
+                chat_model = llm_model or "gpt-4o-mini"
+                classify_response = await asyncio.to_thread(
+                    lambda: llm_client.chat.completions.create(
+                        model=chat_model,
                         messages=classify_messages,
-                        tier="default",
                         response_format=MATCHED_ITEMS_RESPONSE_FORMAT,
                     )
-                else:
-                    classify_response = await asyncio.to_thread(
-                        lambda: llm_client.chat.completions.create(
-                            model="llama-3.3-70b-versatile" if llm_provider == "groq" else "gpt-4o-mini",
-                            messages=classify_messages,
-                            response_format=MATCHED_ITEMS_RESPONSE_FORMAT,
-                        )
-                    )
+                )
                 
                 raw_content = classify_response["choices"][0]["message"]["content"]
                 matched_item_ids = _parse_matched_item_ids(raw_content, filled_ids)
@@ -1238,10 +1215,9 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
             if photo_path and Path(BASE_DIR / photo_path).exists():
                 location_photo = photo_path
 
-            # Record usage for rate limiting in demo mode
+            # Record usage for rate limiting in demo mode (same cookie-based key)
             if demo_mode:
-                client_ip = request.client.host if request.client else "unknown"
-                stash.db.record_usage(client_ip)
+                stash.db.record_usage(get_visitor_id(request))
 
             yield _sse_frame({
                 "type": "done",
@@ -1259,7 +1235,7 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
             # Backstop for the two remaining gaps identified in the second-round review: the
             # `_build_user_message` call on the main path (after the pipeline try/except above
             # closes, before the reasoning try/except opens) and the re-fill/re-serialize/
-            # `_build_user_message` calls at the top of the RouterBusy fallback branch (before
+            # `_build_user_message` calls on the retry path (before
             # its own inner try/except). Both run outside any narrower handler, so an exception
             # there would otherwise kill the generator with no terminal frame at all. This is a
             # true last resort: every other `except` above already calls `_fail(...)` and
@@ -1300,4 +1276,6 @@ if DIST_OLD.exists():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=47821)
+    port = int(os.environ.get("PORT", "47821"))
+    host = os.environ.get("HOST", "0.0.0.0" if is_hosted() else "127.0.0.1")
+    uvicorn.run(app, host=host, port=port)
