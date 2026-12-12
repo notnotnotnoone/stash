@@ -21,7 +21,7 @@ def wait_for_server(timeout_s=240):
     t0 = time.time()
     while time.time() - t0 < timeout_s:
         try:
-            with urllib.request.urlopen(BASE + "/items", timeout=5) as r:
+            with urllib.request.urlopen(BASE + "/items", timeout=120) as r:
                 if r.status == 200:
                     return True
         except Exception:

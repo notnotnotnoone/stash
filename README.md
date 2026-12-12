@@ -14,7 +14,7 @@ uv run web_app.py
 
 That's it. It auto-seeds demo inventory, builds the frontend if needed, and opens `http://localhost:47821`. **No API key needed** to browse the 3D map — keys are only for AI chat and adding your own boxes.
 
-![3D inventory map with 259 demo items across 23 boxes](docs/demo-map-light.png)
+![3D inventory map with 2111 demo items across 85 boxes](docs/demo-map-light.png)
 
 ## Why it's different
 
