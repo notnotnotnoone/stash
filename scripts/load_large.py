@@ -31,7 +31,24 @@ def get(path):
         return json.loads(r.read())
 
 
+def _key_from_file(path):
+    """Extract first sk-or- key from a file. In-memory only, never printed."""
+    import re
+
+    text = Path(path).read_text(errors="ignore")
+    m = re.search(r"sk-or-[A-Za-z0-9\-_]{8,}", text)
+    if not m:
+        raise SystemExit(f"no OpenRouter key in {path}")
+    return m.group(0)
+
+
 def main():
+    if len(sys.argv) > 1:
+        # Optional argv[1]: file holding a working OpenRouter key.
+        # Wired as env for this run only — never written to config.
+        os.environ["EMBEDDING_BASE_URL"] = "https://openrouter.ai/api/v1"
+        os.environ["EMBEDDING_API_KEY"] = _key_from_file(sys.argv[1])
+        os.environ["EMBEDDING_MODEL"] = "openai/text-embedding-3-small"
     env = dict(os.environ, PORT=PORT)
     log = open(ROOT / "server-load.log", "w")
     server = subprocess.Popen(
