@@ -36,17 +36,7 @@ The upload page never calls an AI itself — vision analysis happens in whatever
 
 ## AI chat setup
 
-Pick **one**:
-
-| Option | Config | Cost |
-|---|---|---|
-| 🏠 Local (Ollama) | `LLM_BASE_URL=http://localhost:11434/v1` `LLM_API_KEY=ollama` `LLM_MODEL=llama3.1` | $0, no signup |
-| ⚡ Groq free tier | `GROQ_API_KEY=gsk_...` ([console.groq.com](https://console.groq.com)) | $0, 6k tokens/min |
-| ☁️ OpenAI / other | `LLM_BASE_URL` + `LLM_API_KEY` + `LLM_MODEL` | varies |
-
-Set via environment or `config.yaml` (see `config.yaml.example`). Embeddings default to OpenAI's `text-embedding-3-small` and are **only needed when adding your own boxes** — the demo uses pre-computed vectors.
-
-> ⚠️ The vector table is fixed at 1536 dims. Switching embedding models means deleting `stash.db` and re-seeding. Don't mix dims.
+Any OpenAI-compatible endpoint — Ollama, Groq, OpenAI, OpenRouter, whatever. Set `LLM_BASE_URL` + `LLM_API_KEY` + `LLM_MODEL` (env or `config.yaml`; see `config.yaml.example`). Embeddings work the same way (`EMBEDDING_*`); the table is fixed at 1536 dims, so don't mix models without deleting `stash.db` and re-seeding.
 
 ## Add your own boxes
 
